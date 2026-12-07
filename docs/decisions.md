@@ -132,6 +132,13 @@ Write all of a command's lines, sync once, then reply. Part of D14.
 **Why:** IDs must never be reused (D6), even across restarts. `add` lines are never removed, so
 the highest ID is always in the file.
 
+### D24. Job IDs start at 1. (Decided, 2026-12-07)
+`Queue::new()` sets `next_id` to 1. With an empty log, replay leaves it at 1 (D23).
+**Why:** these numbers name jobs; they aren't positions, so starting at 0 has no advantage.
+Parsing an ID from text can turn a bad or missing number into 0 (e.g. `unwrap_or(0)`), and
+with IDs starting at 1 that mistake can never match a real job. "Job 1" is also the first job
+when reading the log. Change it if the mentors' test scripts expect 0.
+
 ## Open questions
 
 - What does *take* reply when nothing is waiting?
