@@ -95,14 +95,50 @@ A job that client had taken stays taken and comes back through its time limit (D
 A half-sent line (no newline before the connection closed) is thrown away, never run.
 **Why:** clients crash all the time; the server must outlive them.
 
+### D17. Persistence is an append-only log, `jobs.log`, replayed on startup. (Tentative, 2026-12-07)
+One line per change, only ever added at the end. Startup replays it into an empty queue.
+See [diagram 5](diagrams/05-startup-and-restart.md).
+**Why:** matches the brief ("write every change to a file"), and each save is one small append.
+**Rejected:** rewriting a snapshot of the whole queue on every change. Simpler to load, but every
+command would rewrite the entire file.
+
+### D18. Log lines: `add <id> <payload>`, `take <id>`, `confirm <id>`, `retry <id>`, `dead <id>`. (Tentative, 2026-12-07)
+The payload is everything after the second space. This is the file's own format, separate from
+the client command text (D12).
+**Why:** each line records one change from D8's table, and nothing else is needed to rebuild the queue.
+
+### D19. Replay applies recorded changes; it never re-decides them. (Tentative, 2026-12-07)
+`retry 7` in the file moves job 7 back to waiting, whatever the clock says at replay time.
+**Why:** replay must end in exactly the state the server was in, not a state recomputed with today's clock.
+
+### D20. After a restart, taken jobs stay taken with a fresh deadline. (Tentative, 2026-12-07)
+Replay passes the startup time as `now`, so each taken job gets a full time limit from the restart.
+**Why:** an `Instant` means nothing after a restart, so the old deadline can't be kept. A worker that
+is still busy with the job gets the chance to confirm it. Worst case, a retry happens one time limit late.
+**Rejected:** putting taken jobs straight back in waiting. A second worker could start a job the
+first is still running.
+
+### D21. A half-written last line is cut off; any other bad line stops the server. (Decided, 2026-12-07)
+A last line with no newline was being written when the server was killed: it was never saved and never
+replied to, so it is cut from the file before anything new is appended. A complete line that doesn't
+make sense means the file is damaged, and the server refuses to start rather than guess.
+**Why:** if the half line stayed, the next change would be glued onto it.
+
+### D22. `sync_all()` before replying. (Decided, 2026-12-07)
+Write all of a command's lines, sync once, then reply. Part of D14.
+**Why:** without it, a power cut can lose bytes the operating system hadn't written to disk yet.
+
+### D23. `next_id` is rebuilt as the highest ID in the log + 1. (Decided, 2026-12-07)
+**Why:** IDs must never be reused (D6), even across restarts. `add` lines are never removed, so
+the highest ID is always in the file.
+
 ## Open questions
 
 - What does *take* reply when nothing is waiting?
 - What does *confirm* reply for an unknown ID, or for a job that already timed out?
 - A worker confirms after its time ran out and the job went to someone else: accept or reject?
 - What is the time limit? Fixed, or set per job?
-- On restart, jobs that were taken when the server died: back to waiting straight away?
-- Persistence format: an append-only log (`jobs.log`) replayed on startup is the plan, but not decided yet.
+- Where does `jobs.log` live: the folder the server is started from, or a path given at startup?
 - Which TCP address and port does the server listen on? (The test scripts will expect one.)
 - A client connects and then sends nothing: with one connection at a time it blocks everyone.
   Add a read timeout that drops silent clients? How long?

@@ -63,4 +63,5 @@ Every one of these events is also a line written to the log file (diagram 5).
 - Does "after three tries" mean 3 takes in total (as drawn here), or 1 take + 3 retries?
 - A worker confirms *after* its time ran out and the job went to someone else. Accept or reject?
 - What does *take* reply when nothing is WAITING? What does *confirm* reply for an unknown ID?
-- On restart, jobs that were TAKEN when the server died: back to WAITING straight away?
+- ~~On restart, jobs that were TAKEN when the server died: back to WAITING straight away?~~
+  Settled: they stay TAKEN with a fresh deadline (D20).
