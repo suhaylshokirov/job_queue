@@ -92,6 +92,7 @@ several clients at once is the optional extra.
 Any read or write error on a client's connection, or the client closing it, ends that
 connection only; the server goes back to accepting the next client. No `unwrap()` on socket I/O.
 A job that client had taken stays taken and comes back through its time limit (D2, D4).
+A half-sent line (no newline before the connection closed) is thrown away, never run.
 **Why:** clients crash all the time; the server must outlive them.
 
 ## Open questions
