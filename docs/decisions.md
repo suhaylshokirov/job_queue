@@ -145,12 +145,29 @@ when reading the log. Change it if the mentors' test scripts expect 0.
 returns the bare ID, not reply text, because turning results into text is the network code's
 job (D7) and the command text isn't known yet. A number is also simpler to test.
 
+### D26. The time limit is a 2-second constant. (Decided, 2026-12-08)
+`const TIME_LIMIT: Duration = Duration::from_secs(2);` at the top of `queue.rs`. `take` sets
+`deadline = now + TIME_LIMIT`, so every take gets its own fresh 2 seconds to be confirmed;
+time spent in `waiting` has no limit.
+**Why:** the user's choice. A constant keeps `new()` unchanged, and tests can use
+`now + TIME_LIMIT` too. If the mentors give another limit, only this line changes.
+**Rejected:** a `time_limit` field passed to `new(limit)`: more flexible, but nothing needs
+that yet, and it would mean changing `new()` and every existing test.
+
+### D27. `take` returns `Option<(u64, String)>`: the ID and a copy of the payload. (Decided, 2026-12-08)
+`fn take(&mut self, now: Instant) -> Option<(u64, String)>`. `None` means nothing is waiting
+(`pop_front()?`). The payload is cloned because the job itself moves into `taken`.
+**Why:** the worker needs the ID to confirm and the payload to do the work. Returning owned
+values keeps the borrow simple: the caller can keep the result and still call the queue again.
+**Rejected:** `Option<&Job>`: `q` would stay mutably borrowed while the result is held, and
+getting a reference back out of the map after `insert` needs the `entry` API.
+
 ## Open questions
 
 - What does *take* reply when nothing is waiting?
 - What does *confirm* reply for an unknown ID, or for a job that already timed out?
 - A worker confirms after its time ran out and the job went to someone else: accept or reject?
-- What is the time limit? Fixed, or set per job?
+- What is the time limit? Fixed, or set per job? (For now: 2 seconds, fixed, D26.)
 - Where does `jobs.log` live: the folder the server is started from, or a path given at startup?
 - Which TCP address and port does the server listen on? (The test scripts will expect one.)
 - A client connects and then sends nothing: with one connection at a time it blocks everyone.

@@ -1,5 +1,7 @@
 use std::collections::{VecDeque, HashMap};
-use std::time::Instant;
+use std::time::{Instant, Duration};
+
+const TIME_LIMIT: Duration = Duration::from_secs(2);
 
 struct Job {
     id: u64,
@@ -40,6 +42,18 @@ impl Queue {
 
         // returning a copy of job's id, because queue takes ownership of job
         id
+    }
+
+    fn take(&mut self, now: Instant) -> Option<(u64, String)> {
+        let mut job = self.waiting.pop_front()?; // ? used when a function returns an Option
+        job.tries += 1;
+        let id = job.id;
+        let payload = job.payload.clone();
+
+        let taken = Taken {job, deadline: now + TIME_LIMIT};
+        self.taken.insert(id, taken);
+
+        Some((id, payload))
     }
 }
 
