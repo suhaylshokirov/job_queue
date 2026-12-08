@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 1, step 8: `Taken { job, deadline }` + `taken` field.
+**Now:** Part 1, step 9: `take(now)`: front of `waiting` → `taken`, `tries` + 1.
 
 ---
 
@@ -19,7 +19,7 @@ No network, files or clock: the caller passes `now` in (D7, D13).
       (`#[cfg(test)]`, `use super::*;`, `#[test]`, `assert_eq!`)
 - [x] 6. `add(payload)`: decide first: `&self` or `&mut self`? `String` or `&str`? What does it return?
 - [x] 7. Tests for `add`: first ID is 1; IDs go up (D6); jobs stay in the order they were added
-- [ ] 8. `Taken { job, deadline }` + `taken: HashMap<u64, Taken>` field (D8, D9)
+- [x] 8. `Taken { job, deadline }` + `taken: HashMap<u64, Taken>` field (D8, D9)
 - [ ] 9. `take(now)`: front of `waiting` → `taken`, `tries` + 1 (D5); what if `waiting` is empty?
 - [ ] 10. Tests for `take`: oldest job first; empty queue; `tries` goes up
 - [ ] 11. `confirm(id)`: remove from `taken`, job is dropped; what if the ID isn't taken?

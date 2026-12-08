@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::collections::{VecDeque, HashMap};
+use std::time::Instant;
 
 struct Job {
     id: u64,
@@ -6,9 +7,15 @@ struct Job {
     tries: u32,
 }
 
+struct Taken {
+    job: Job,
+    deadline: Instant,
+}
+
 struct Queue {
     next_id: u64,
     waiting: VecDeque<Job>,
+    taken: HashMap<u64, Taken>,
 }
 
 impl Queue {
@@ -16,6 +23,7 @@ impl Queue {
         Self {
             next_id: 1,
             waiting: VecDeque::new(),
+            taken: HashMap::new(),
         }
     }
 
@@ -45,6 +53,7 @@ mod tests {
         let q = Queue::new();
         assert_eq!(q.next_id, 1);
         assert!(q.waiting.is_empty());
+        assert!(q.taken.is_empty());
     }
 
     #[test]
