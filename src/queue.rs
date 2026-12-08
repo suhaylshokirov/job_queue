@@ -96,4 +96,35 @@ mod tests {
         assert_eq!(queue.waiting[1].payload, "search for Real Madrid");
         assert_eq!(queue.waiting[2].id, 3);
     }
+
+    #[test]
+    fn check_take_order() {
+        let mut queue = Queue::new();
+
+        queue.add(String::from("new payload"));
+        queue.add(String::from("Chelsea"));
+        queue.add(String::from("Drake"));
+
+        assert_eq!(queue.take(Instant::now()), Some((1, String::from("new payload"))));
+        assert_eq!(queue.take(Instant::now()), Some((2, String::from("Chelsea"))));
+        assert_eq!(queue.take(Instant::now()), Some((3, String::from("Drake"))));
+    }
+
+    #[test]
+    fn check_take_on_empty_queue() {
+        let mut queue = Queue::new();
+
+        assert_eq!(queue.take(Instant::now()), None);
+    }
+
+    #[test]
+    fn check_tries_go_up() {
+        let mut queue = Queue::new();
+
+        let job_id = queue.add(String::from("Music"));
+        queue.take(Instant::now());
+
+        let taken = queue.taken.get(&job_id).unwrap();
+        assert_eq!(taken.job.tries, 1);
+    }
 }
