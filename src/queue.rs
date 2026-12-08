@@ -35,14 +35,42 @@ impl Queue {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn check_queue() {
+    fn check_queue_has_an_empty_waiting() {
         let q = Queue::new();
         assert_eq!(q.next_id, 1);
         assert!(q.waiting.is_empty());
+    }
+
+    #[test]
+    fn check_add_returns_1() {
+        let mut q = Queue::new();
+        assert_eq!(q.add(String::from("docs: add todo")), 1);
+    }
+
+    #[test]
+    fn check_ids_go_up() {
+        let mut new_q = Queue::new();
+        for i in 1..=5 {
+            assert_eq!(new_q.add(String::from("write something")), i);
+        }
+    }
+
+    #[test]
+    fn check_jobs_order() {
+        let mut queue = Queue::new();
+
+        queue.add(String::from("write an essay"));
+        queue.add(String::from("search for Real Madrid"));
+        queue.add(String::from("delete the response"));
+
+        assert_eq!(queue.waiting[0].payload, "write an essay");
+        assert_eq!(queue.waiting[1].payload, "search for Real Madrid");
+        assert_eq!(queue.waiting[2].id, 3);
     }
 }
