@@ -18,6 +18,21 @@ impl Queue {
             waiting: VecDeque::new(),
         }
     }
+
+    fn add(&mut self, payload: String) -> u64 {
+        let new_job = Job {
+            id: self.next_id,
+            payload: payload,
+            tries: 0,
+        };
+
+        let id = new_job.id;
+        self.waiting.push_back(new_job);
+        self.next_id += 1;
+
+        // returning a copy of job's id, because queue takes ownership of job
+        id
+    }
 }
 
 #[cfg(test)]

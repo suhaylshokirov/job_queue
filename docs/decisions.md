@@ -139,6 +139,12 @@ Parsing an ID from text can turn a bad or missing number into 0 (e.g. `unwrap_or
 with IDs starting at 1 that mistake can never match a real job. "Job 1" is also the first job
 when reading the log. Change it if the mentors' test scripts expect 0.
 
+### D25. `add` takes an owned `String` and returns the new job's ID as `u64`. (Decided, 2026-12-08)
+`fn add(&mut self, payload: String) -> u64`.
+**Why:** the queue keeps the payload, so it takes ownership; a `&str` would force a copy. It
+returns the bare ID, not reply text, because turning results into text is the network code's
+job (D7) and the command text isn't known yet. A number is also simpler to test.
+
 ## Open questions
 
 - What does *take* reply when nothing is waiting?

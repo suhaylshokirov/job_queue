@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 1, step 6: `add(payload)`.
+**Now:** Part 1, step 7: tests for `add`.
 
 ---
 
@@ -17,7 +17,7 @@ No network, files or clock: the caller passes `now` in (D7, D13).
 - [x] 4. `Queue::new()`: `next_id` starts at 1 (D24)
 - [x] 5. First test: a new queue has an empty `waiting` and `next_id == 1`
       (`#[cfg(test)]`, `use super::*;`, `#[test]`, `assert_eq!`)
-- [ ] 6. `add(payload)`: decide first: `&self` or `&mut self`? `String` or `&str`? What does it return?
+- [x] 6. `add(payload)`: decide first: `&self` or `&mut self`? `String` or `&str`? What does it return?
 - [ ] 7. Tests for `add`: first ID is 1; IDs go up (D6); jobs stay in the order they were added
 - [ ] 8. `Taken { job, deadline }` + `taken: HashMap<u64, Taken>` field (D8, D9)
 - [ ] 9. `take(now)`: front of `waiting` → `taken`, `tries` + 1 (D5); what if `waiting` is empty?
