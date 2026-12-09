@@ -59,7 +59,7 @@ impl Queue {
     pub fn confirm(&mut self, job_id: u64) -> bool {
         // remove() returns Option<Taken>, so we need to unpack what's inside
         match self.taken.remove(&job_id) {
-            Some(t) => true,
+            Some(_) => true,
             None => false
         }
     }
