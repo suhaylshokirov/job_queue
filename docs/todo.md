@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 1, step 11: `confirm(id)`: remove from `taken`, job is dropped; what if the ID isn't taken?
+**Now:** Part 1, step 12: tests for `confirm`: known ID; unknown ID; confirming twice
 
 ---
 
@@ -22,7 +22,7 @@ No network, files or clock: the caller passes `now` in (D7, D13).
 - [x] 8. `Taken { job, deadline }` + `taken: HashMap<u64, Taken>` field (D8, D9)
 - [x] 9. `take(now)`: front of `waiting` → `taken`, `tries` + 1 (D5); what if `waiting` is empty?
 - [x] 10. Tests for `take`: oldest job first; empty queue; `tries` goes up
-- [ ] 11. `confirm(id)`: remove from `taken`, job is dropped; what if the ID isn't taken?
+- [x] 11. `confirm(id)`: remove from `taken`, job is dropped; what if the ID isn't taken?
 - [ ] 12. Tests for `confirm`: known ID; unknown ID; confirming twice
 - [ ] 13. Decide what's `pub` (struct, methods) and what stays private (fields)
 

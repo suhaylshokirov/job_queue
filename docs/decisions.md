@@ -162,6 +162,18 @@ values keeps the borrow simple: the caller can keep the result and still call th
 **Rejected:** `Option<&Job>`: `q` would stay mutably borrowed while the result is held, and
 getting a reference back out of the map after `insert` needs the `entry` API.
 
+### D28. `confirm` returns `Option<Job>`: the removed job, or `None` for an unknown ID. (Decided, 2026-12-09)
+`fn confirm(&mut self, id: u64) -> Option<Job>`. It removes the entry from `taken` and hands
+back the `Job` inside it. `None` means the ID wasn't in `taken`; that is a normal outcome, not
+a panic. An ID can be missing because it was never issued, is still in `waiting`, was already
+confirmed, or timed out and moved back to `waiting` or to `dead` (Part 2).
+**Why:** it mirrors `pop_front` and `HashMap::remove`, which hand back what they removed. It
+returns the domain thing (`Job`), not queue internals (`Taken` carries the `deadline`). Part 4
+may want the job to write the log line, so the signature won't need to change later. Turning
+`None` into reply text is the network code's job (D7), and the reply is still an open question.
+**Rejected:** `Option<Taken>`: it's exactly what `remove` returns, but it exposes `deadline`.
+`Option<()>` / `bool`: enough to say "it was there", but throws away the job for no gain.
+
 ## Open questions
 
 - What does *take* reply when nothing is waiting?

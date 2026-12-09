@@ -55,6 +55,15 @@ impl Queue {
 
         Some((id, payload))
     }
+
+    fn confirm(&mut self, job_id: u64) -> Option<Job> {
+        // remove() returns Option<Taken>, so we need to unpack what's inside
+        match self.taken.remove(&job_id) {
+            Some(t) => Some(t.job),
+            None => None
+        }
+    }
+    
 }
 
 
