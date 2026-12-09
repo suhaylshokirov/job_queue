@@ -1,5 +1,5 @@
-use std::collections::{VecDeque, HashMap};
-use std::time::{Instant, Duration};
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 
@@ -52,7 +52,10 @@ impl Queue {
         let id = job.id;
         let payload = job.payload.clone();
 
-        let taken = Taken {job, deadline: now + TIME_LIMIT};
+        let taken = Taken {
+            job,
+            deadline: now + TIME_LIMIT,
+        };
         self.taken.insert(id, taken);
 
         Some((id, payload))
@@ -62,12 +65,30 @@ impl Queue {
         // remove() returns Option<Taken>, so we need to unpack what's inside
         match self.taken.remove(&job_id) {
             Some(_) => true,
-            None => false
+            None => false,
         }
     }
 
-}
+    pub fn expire(&mut self, now: Instant) {
+        let mut expired = Vec::new();
 
+        for (id, taken) in &self.taken {
+            if now >= taken.deadline {
+                expired.push(*id);
+            }
+        }
+
+        for id in expired {
+            let t = self.taken.remove(&id).unwrap();
+            let job = t.job;
+            if job.tries >= 3 {
+                self.dead.push(job);
+            } else {
+                self.waiting.push_back(job);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -116,8 +137,14 @@ mod tests {
         queue.add(String::from("Chelsea"));
         queue.add(String::from("Drake"));
 
-        assert_eq!(queue.take(Instant::now()), Some((1, String::from("new payload"))));
-        assert_eq!(queue.take(Instant::now()), Some((2, String::from("Chelsea"))));
+        assert_eq!(
+            queue.take(Instant::now()),
+            Some((1, String::from("new payload")))
+        );
+        assert_eq!(
+            queue.take(Instant::now()),
+            Some((2, String::from("Chelsea")))
+        );
         assert_eq!(queue.take(Instant::now()), Some((3, String::from("Drake"))));
     }
 
@@ -156,7 +183,7 @@ mod tests {
 
         q.add(String::from("A new job"));
         let (id, _) = q.take(Instant::now()).unwrap();
-        
+
         assert!(!q.confirm(999));
         assert!(q.taken.contains_key(&id));
     }
@@ -170,5 +197,5 @@ mod tests {
 
         assert!(queue.confirm(id));
         assert!(!queue.confirm(id));
-    }    
+    }
 }

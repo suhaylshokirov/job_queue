@@ -145,9 +145,9 @@ when reading the log. Change it if the mentors' test scripts expect 0.
 returns the bare ID, not reply text, because turning results into text is the network code's
 job (D7) and the command text isn't known yet. A number is also simpler to test.
 
-### D26. The time limit is a 2-second constant. (Decided, 2026-12-08)
-`const TIME_LIMIT: Duration = Duration::from_secs(2);` at the top of `queue.rs`. `take` sets
-`deadline = now + TIME_LIMIT`, so every take gets its own fresh 2 seconds to be confirmed;
+### D26. The time limit is a 3-second constant. (Decided, 2026-12-08; changed from 2 to 3 seconds on 2026-12-09)
+`const TIME_LIMIT: Duration = Duration::from_secs(3);` at the top of `queue.rs`. `take` sets
+`deadline = now + TIME_LIMIT`, so every take gets its own fresh 3 seconds to be confirmed;
 time spent in `waiting` has no limit.
 **Why:** the user's choice. A constant keeps `new()` unchanged, and tests can use
 `now + TIME_LIMIT` too. If the mentors give another limit, only this line changes.
@@ -185,21 +185,34 @@ breaking `main.rs`. Turning `true`/`false` into reply text is the network code's
 `Result<(), E>`: with a single failure reason `E` would carry no information; switching from
 `bool` later is a small change if more error kinds appear.
 
-### D30. What is `pub`: the `Queue` struct and `new`, `add`, `take`, `confirm`. Everything else stays private. (Decided, 2026-12-09)
-`Queue`'s fields (`next_id`, `waiting`, `taken`), `Job` and `Taken` are private. `pub` is set per
+### D30. What is `pub`: the `Queue` struct and `new`, `add`, `take`, `confirm`, `expire`. Everything else stays private. (Decided, 2026-12-09)
+`Queue`'s fields (`next_id`, `waiting`, `taken`, `dead`), `Job` and `Taken` are private. `pub` is set per
 item: `pub struct Queue` doesn't open the fields, and `impl` blocks take no `pub` of their own.
-**Why:** `main.rs` is outside the `queue` module, so it needs the type and the four methods and
+**Why:** `main.rs` is outside the `queue` module, so it needs the type and the five methods and
 nothing more. With private fields the only way to change a queue is through its methods: nobody
 can push into `waiting` and skip the `next_id` increment in `add`. Tests live in a child module,
 so they can still read the private fields.
 **Rejected:** `pub` fields: would let outside code break the queue's invariants.
+
+### D31. `expire(now)` returns nothing; it moves jobs between the trays. (Decided, 2026-12-09)
+`pub fn expire(&mut self, now: Instant)`. It first collects the IDs of taken jobs with
+`now >= deadline` (a job is expired exactly at its deadline), then removes each from `taken`:
+to the back of `waiting` if `tries < 3`, to `dead` otherwise (D5, D10).
+**Why:** the caller doesn't need anything back, and turning results into text is the network
+code's job (D7). Tests can look at `waiting`, `taken` and `dead` directly.
+**Why two loops:** you can't remove from `taken` while looping over it; the collected `Vec<u64>`
+ends the borrow first. The `unwrap()` is safe because each ID was just read from `taken`.
+**Revisit:** Part 4 (step 23) needs to log `retry <id>` / `dead <id>` (D18), so `expire` may
+then return the IDs of each outcome.
+**Known gap:** `HashMap` order is random, so if several jobs expire in one call their order in
+`waiting` is undefined. Sorting `expired` would fix it; not done yet.
 
 ## Open questions
 
 - What does *take* reply when nothing is waiting?
 - What does *confirm* reply for an unknown ID, or for a job that already timed out?
 - A worker confirms after its time ran out and the job went to someone else: accept or reject?
-- What is the time limit? Fixed, or set per job? (For now: 2 seconds, fixed, D26.)
+- What is the time limit? Fixed, or set per job? (For now: 3 seconds, fixed, D26.)
 - Where does `jobs.log` live: the folder the server is started from, or a path given at startup?
 - Which TCP address and port does the server listen on? (The test scripts will expect one.)
 - A client connects and then sends nothing: with one connection at a time it blocks everyone.
