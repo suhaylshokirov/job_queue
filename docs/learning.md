@@ -164,3 +164,38 @@ when the function returns. Anything whose size is only known at run time, or tha
 `String` or `Vec`, keeps a small fixed-size handle (pointer, length, capacity) where the value
 lives, and its contents on the heap. The handle's owner frees that heap memory when it's
 dropped."
+
+## Collections
+
+### Q6. Why does `taken.get(&job_id)` need the `&` when `job_id` is just a `u64` that could be copied? (2026-12-08)
+
+You're right that copying a `u64` would be cheap and harmless. The `&` isn't there because of
+`u64`. It's there because `get` is written **once, for every possible key type**:
+
+```rust
+pub fn get<Q>(&self, k: &Q) -> Option<&V>
+where K: Borrow<Q>, Q: Hash + Eq + ?Sized
+```
+
+`k: &Q` means "a reference to a key", and that's fixed. Rust doesn't write a second version of
+`get` that takes the key by value just for `Copy` types.
+
+**Why a reference is the right choice for all key types:** think of a map whose keys are
+`String`. If `get` took the key by value, every lookup would *move* your `String` into `get`,
+and you'd lose it after one lookup (or have to `.clone()` it every time). A lookup only needs to
+*look at* the key, hash it, and compare it, so a borrow is enough.
+
+**Bonus from `Borrow<Q>`:** with `String` keys you can look up with a plain `&str`:
+`map.get("abc")`. You don't need to build a `String` just to search. That's what the `Q` is for.
+
+**Compare with `insert(k: K, v: V)`:** this one takes the key **by value**, because the map has
+to *store* it and therefore must own it. The rule of thumb:
+- the map keeps the key → by value (`insert`);
+- the map only looks at the key → by reference (`get`, `contains_key`, `remove`, `map[&key]`).
+
+So for `u64` the `&` costs nothing and changes nothing. It's just the shape the one generic
+method has.
+
+**For the 1-1:** "`get` borrows the key because a lookup only has to read it, and the method is
+generic over every key type. With a `String` key, taking it by value would move it away.
+`insert` takes the key by value because the map stores it and needs to own it."
