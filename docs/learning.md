@@ -199,3 +199,22 @@ method has.
 **For the 1-1:** "`get` borrows the key because a lookup only has to read it, and the method is
 generic over every key type. With a `String` key, taking it by value would move it away.
 `insert` takes the key by value because the map stores it and needs to own it."
+
+## Time
+
+### Q7. What is `deadline` in `Taken`: the time to confirm, or the time to be taken? (2026-12-09)
+
+It's the limit for **confirming**. `deadline` is an `Instant` (a point in time), not a
+`Duration`. `take` sets `deadline = now + TIME_LIMIT`, so a job taken at 10:00:00 with a
+2-second limit has a deadline of 10:00:02.
+
+- **Time spent in `waiting` has no limit** (D26). The clock starts only when a worker takes the
+  job, and every take gets a fresh `TIME_LIMIT`.
+- **Part 2:** `expire(now)` checks whether `now` has reached a taken job's `deadline`. If so the
+  job goes back to `waiting`, or to `dead` after 3 tries.
+- **Why it lives in `Taken`, not `Job`:** a waiting job has no deadline yet (D9).
+- **Why store an `Instant`:** it compares directly with the `now` the caller passes in, so tests
+  can fake time with `now + TIME_LIMIT`.
+
+**For the 1-1:** "`TIME_LIMIT` is how long a worker gets; `deadline` is the moment that runs
+out, `now + TIME_LIMIT` at the time of the take. Only taken jobs have one."
