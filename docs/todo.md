@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 1, step 13: decide what's `pub` (struct, methods) and what stays private (fields)
+**Now:** Part 2, step 14: `dead: Vec<Job>` field
 
 ---
 
@@ -24,7 +24,7 @@ No network, files or clock: the caller passes `now` in (D7, D13).
 - [x] 10. Tests for `take`: oldest job first; empty queue; `tries` goes up
 - [x] 11. `confirm(id)`: remove from `taken`, job is dropped; what if the ID isn't taken?
 - [x] 12. Tests for `confirm`: known ID; unknown ID; confirming twice
-- [ ] 13. Decide what's `pub` (struct, methods) and what stays private (fields)
+- [x] 13. Decide what's `pub` (struct, methods) and what stays private (fields)
 
 ## Part 2: Time limits (still `src/queue.rs`)
 

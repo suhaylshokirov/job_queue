@@ -218,3 +218,72 @@ It's the limit for **confirming**. `deadline` is an `Instant` (a point in time),
 
 **For the 1-1:** "`TIME_LIMIT` is how long a worker gets; `deadline` is the moment that runs
 out, `now + TIME_LIMIT` at the time of the take. Only taken jobs have one."
+
+## Functions and return values
+
+### Q8. Can we call `queue.add(...)` without saving the `u64` it returns? (2026-12-09)
+
+Yes. A returned value you don't use is simply **dropped** at the end of the statement. Rust
+accepts that without a warning for most types, so `queue.add(String::from("write an essay"));`
+compiles and runs fine. The job is still added; only the returned `id` is thrown away.
+
+- **Why it's safe here:** `u64` is `Copy` and owns nothing, so dropping it has no effect.
+  Nothing leaks and nothing is left dangling.
+- **When we do want it:** tests that check the id (`assert_eq!(q.add(...), 1)`) or need it for a
+  later call (`let job_id = queue.add(...)`, then `queue.confirm(job_id)`).
+- **Types that warn:** `Result` and `Option`-like types marked `#[must_use]` give a compiler
+  warning if you ignore them, because ignoring an error is usually a bug. `u64` isn't marked, so
+  there's no warning.
+- **Explicit ignore:** `let _ = queue.add(...);` says "I know it returns something and I don't
+  need it". Not needed for `u64`, but it is the usual way to silence a `#[must_use]` warning.
+
+**For the 1-1:** "An unused return value is dropped at the end of the statement. It's fine for
+`u64`; for `Result` the compiler warns because of `#[must_use]`."
+
+## Modules and visibility
+
+### Q9. How do packages, crates, modules and `pub` fit together? (2026-12-09)
+
+Four words, one idea each. Using our project:
+
+- **Package:** the whole project folder with a `Cargo.toml`. Cargo builds packages.
+- **Crate:** one thing the compiler builds. Ours is a *binary crate* whose root file is
+  `src/main.rs`. `std` is also a crate (one we don't have to build).
+- **Module:** a named box *inside* a crate, used to group code and control who can see it.
+  `queue` is a module.
+- **Path:** how you name something: `std::time::Duration`, `queue::Queue`.
+
+**`mod queue;` in `main.rs`** means "this crate has a module called `queue`; its code is in
+`src/queue.rs`". Without that line, `queue.rs` isn't compiled at all. Files don't join the crate
+by existing, only by being declared with `mod`.
+
+**Privacy:** everything is private by default. Private means "visible inside the module where it
+is defined, and inside that module's children". Two consequences in our code:
+- `main.rs` is *outside* `queue`, so it can't see `Queue` or `Queue::new` until they are `pub`.
+- `mod tests` is a *child* of `queue`, so it can see private items, including `q.next_id`. That's
+  what `use super::*` is for: `super` is the parent module.
+
+**`pub` is per item:** `pub struct Queue` makes the type visible; its fields stay private unless
+each is marked `pub`. Same for methods: `pub fn add` is separate from `pub struct`.
+
+**`use` is only a shortcut** for a path, so you can write `Duration` instead of
+`std::time::Duration`. It doesn't load or enable anything.
+
+**For the 1-1:** "A file is part of the crate only once it is declared with `mod`. Everything is
+private to its module and that module's children; `pub` opens an item to outside code, one item
+at a time. `use` just shortens a path."
+
+### Q10. Can I put `pub` next to `impl`? (2026-12-09)
+
+No. `pub impl Queue { ... }` is a compile error (E0449: "visibility qualifiers are not
+permitted here"). The compiler's own note says: "place qualifiers on individual impl items
+instead".
+
+- An `impl` block isn't an item that other code names or imports. It just attaches methods to a
+  type, so there is nothing for `pub` to make visible.
+- Visibility lives on each method: `pub fn new`, `pub fn add`, and so on. A method with no `pub`
+  stays private to the module.
+- So `pub struct Queue` + `impl Queue { pub fn new() ... }` is the right shape.
+
+**For the 1-1:** "`impl` blocks take no visibility. `pub` goes on the type and on each method
+separately."

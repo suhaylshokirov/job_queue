@@ -14,14 +14,14 @@ struct Taken {
     deadline: Instant,
 }
 
-struct Queue {
+pub struct Queue {
     next_id: u64,
     waiting: VecDeque<Job>,
     taken: HashMap<u64, Taken>,
 }
 
 impl Queue {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             next_id: 1,
             waiting: VecDeque::new(),
@@ -29,7 +29,7 @@ impl Queue {
         }
     }
 
-    fn add(&mut self, payload: String) -> u64 {
+    pub fn add(&mut self, payload: String) -> u64 {
         let new_job = Job {
             id: self.next_id,
             payload: payload,
@@ -44,7 +44,7 @@ impl Queue {
         id
     }
 
-    fn take(&mut self, now: Instant) -> Option<(u64, String)> {
+    pub fn take(&mut self, now: Instant) -> Option<(u64, String)> {
         let mut job = self.waiting.pop_front()?; // ? used when a function returns an Option
         job.tries += 1;
         let id = job.id;
@@ -56,11 +56,11 @@ impl Queue {
         Some((id, payload))
     }
 
-    fn confirm(&mut self, job_id: u64) -> Option<Job> {
+    pub fn confirm(&mut self, job_id: u64) -> bool {
         // remove() returns Option<Taken>, so we need to unpack what's inside
         match self.taken.remove(&job_id) {
-            Some(t) => Some(t.job),
-            None => None
+            Some(t) => true,
+            None => false
         }
     }
 
@@ -143,11 +143,9 @@ mod tests {
 
         queue.add(String::from("A new job"));
         let (id, _) = queue.take(Instant::now()).unwrap();
-        let removed_job = queue.confirm(id).unwrap();
 
+        assert!(queue.confirm(id));
         assert!(queue.taken.is_empty());
-        assert_eq!(removed_job.id, id);
-        assert_eq!(removed_job.payload, "A new job");
     }
 
     #[test]
@@ -157,7 +155,7 @@ mod tests {
         q.add(String::from("A new job"));
         let (id, _) = q.take(Instant::now()).unwrap();
         
-        assert!(q.confirm(999).is_none());
+        assert!(!q.confirm(999));
         assert!(q.taken.contains_key(&id));
     }
 
@@ -168,10 +166,7 @@ mod tests {
         queue.add(String::from("A new job"));
         let (id, _) = queue.take(Instant::now()).unwrap();
 
-        let removed_job = queue.confirm(id);
-        assert!(removed_job.is_some());
-
-        let removed_job = queue.confirm(id);
-        assert!(removed_job.is_none());
+        assert!(queue.confirm(id));
+        assert!(!queue.confirm(id));
     }    
 }

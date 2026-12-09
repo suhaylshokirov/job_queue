@@ -162,7 +162,7 @@ values keeps the borrow simple: the caller can keep the result and still call th
 **Rejected:** `Option<&Job>`: `q` would stay mutably borrowed while the result is held, and
 getting a reference back out of the map after `insert` needs the `entry` API.
 
-### D28. `confirm` returns `Option<Job>`: the removed job, or `None` for an unknown ID. (Decided, 2026-12-09)
+### D28. `confirm` returns `Option<Job>`: the removed job, or `None` for an unknown ID. (Superseded by D29, 2026-12-09)
 `fn confirm(&mut self, id: u64) -> Option<Job>`. It removes the entry from `taken` and hands
 back the `Job` inside it. `None` means the ID wasn't in `taken`; that is a normal outcome, not
 a panic. An ID can be missing because it was never issued, is still in `waiting`, was already
@@ -173,6 +173,26 @@ may want the job to write the log line, so the signature won't need to change la
 `None` into reply text is the network code's job (D7), and the reply is still an open question.
 **Rejected:** `Option<Taken>`: it's exactly what `remove` returns, but it exposes `deadline`.
 `Option<()>` / `bool`: enough to say "it was there", but throws away the job for no gain.
+
+### D29. `confirm` returns `bool`: `true` if the job was taken and is now confirmed, `false` otherwise. (Decided, 2026-12-09)
+`pub fn confirm(&mut self, job_id: u64) -> bool`. It removes the entry from `taken`; `false`
+means the ID wasn't in `taken` (never issued, still waiting, already confirmed, or timed out).
+**Why:** the caller only needs ok or error, and there is one way to fail. Returning `Job` would
+make `Job` part of the public API, because a `pub fn` can't hand out a private type. This way
+`Job` and `Taken` stay internal and can gain fields later (Part 4, delayed jobs) without
+breaking `main.rs`. Turning `true`/`false` into reply text is the network code's job (D7).
+**Rejected:** `Option<Job>` (D28): leaks `Job`, and nothing outside needs the job back.
+`Result<(), E>`: with a single failure reason `E` would carry no information; switching from
+`bool` later is a small change if more error kinds appear.
+
+### D30. What is `pub`: the `Queue` struct and `new`, `add`, `take`, `confirm`. Everything else stays private. (Decided, 2026-12-09)
+`Queue`'s fields (`next_id`, `waiting`, `taken`), `Job` and `Taken` are private. `pub` is set per
+item: `pub struct Queue` doesn't open the fields, and `impl` blocks take no `pub` of their own.
+**Why:** `main.rs` is outside the `queue` module, so it needs the type and the four methods and
+nothing more. With private fields the only way to change a queue is through its methods: nobody
+can push into `waiting` and skip the `next_id` increment in `add`. Tests live in a child module,
+so they can still read the private fields.
+**Rejected:** `pub` fields: would let outside code break the queue's invariants.
 
 ## Open questions
 
