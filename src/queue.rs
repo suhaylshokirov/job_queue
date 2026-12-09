@@ -18,6 +18,7 @@ pub struct Queue {
     next_id: u64,
     waiting: VecDeque<Job>,
     taken: HashMap<u64, Taken>,
+    dead: Vec<Job>,
 }
 
 impl Queue {
@@ -26,6 +27,7 @@ impl Queue {
             next_id: 1,
             waiting: VecDeque::new(),
             taken: HashMap::new(),
+            dead: Vec::new(),
         }
     }
 
