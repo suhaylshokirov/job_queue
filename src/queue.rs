@@ -1,7 +1,7 @@
 use std::collections::{VecDeque, HashMap};
 use std::time::{Instant, Duration};
 
-const TIME_LIMIT: Duration = Duration::from_secs(2);
+const TIME_LIMIT: Duration = Duration::from_secs(3);
 
 struct Job {
     id: u64,
@@ -63,7 +63,7 @@ impl Queue {
             None => None
         }
     }
-    
+
 }
 
 
@@ -136,4 +136,42 @@ mod tests {
         let taken = queue.taken.get(&job_id).unwrap();
         assert_eq!(taken.job.tries, 1);
     }
+
+    #[test]
+    fn check_known_id() {
+        let mut queue = Queue::new();
+
+        queue.add(String::from("A new job"));
+        let (id, _) = queue.take(Instant::now()).unwrap();
+        let removed_job = queue.confirm(id).unwrap();
+
+        assert!(queue.taken.is_empty());
+        assert_eq!(removed_job.id, id);
+        assert_eq!(removed_job.payload, "A new job");
+    }
+
+    #[test]
+    fn check_unknown_id() {
+        let mut q = Queue::new();
+
+        q.add(String::from("A new job"));
+        let (id, _) = q.take(Instant::now()).unwrap();
+        
+        assert!(q.confirm(999).is_none());
+        assert!(q.taken.contains_key(&id));
+    }
+
+    #[test]
+    fn check_confirming_twice() {
+        let mut queue = Queue::new();
+
+        queue.add(String::from("A new job"));
+        let (id, _) = queue.take(Instant::now()).unwrap();
+
+        let removed_job = queue.confirm(id);
+        assert!(removed_job.is_some());
+
+        let removed_job = queue.confirm(id);
+        assert!(removed_job.is_none());
+    }    
 }
