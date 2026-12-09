@@ -198,4 +198,71 @@ mod tests {
         assert!(queue.confirm(id));
         assert!(!queue.confirm(id));
     }
+
+    // Fake time: take one `now` and build every other moment from it with
+    // `now + Duration`. The tests never sleep, so they run instantly.
+
+    #[test]
+    fn check_expires_at_the_limit() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.add(String::from("slow job"));
+        queue.take(now); // deadline is now + TIME_LIMIT
+
+        queue.expire(now + TIME_LIMIT); // exactly at the deadline (>=)
+
+        assert!(queue.taken.is_empty());
+        assert_eq!(queue.waiting.len(), 1);
+    }
+
+    #[test]
+    fn check_does_not_expire_before_the_limit() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        let id = queue.add(String::from("slow job"));
+        queue.take(now);
+
+        // one millisecond too early
+        queue.expire(now + TIME_LIMIT - Duration::from_millis(1));
+
+        assert!(queue.taken.contains_key(&id));
+        assert!(queue.waiting.is_empty());
+    }
+
+    #[test]
+    fn check_dead_after_three_tries() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.add(String::from("doomed job"));
+
+        // take + expire three times: tries goes 1, 2, 3
+        for _ in 0..3 {
+            queue.take(now);
+            queue.expire(now + TIME_LIMIT);
+        }
+
+        assert_eq!(queue.dead.len(), 1);
+        assert_eq!(queue.dead[0].tries, 3);
+        assert!(queue.waiting.is_empty());
+        assert!(queue.taken.is_empty());
+    }
+
+    #[test]
+    fn check_expired_job_goes_to_the_back() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.add(String::from("first")); // id 1
+        queue.add(String::from("second")); // id 2
+
+        queue.take(now); // job 1 is taken, job 2 still waits
+        queue.expire(now + TIME_LIMIT); // job 1 comes back
+
+        // job 2 is now in front, job 1 is behind it
+        assert_eq!(queue.waiting[0].id, 2);
+        assert_eq!(queue.waiting[1].id, 1);
+    }
 }

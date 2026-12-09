@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 2, step 16: tests for `expire`
+**Now:** Part 2 is done. Part 3 (step 17) is blocked until the mentors send the command text.
 
 ---
 
@@ -31,7 +31,7 @@ No network, files or clock: the caller passes `now` in (D7, D13).
 - [x] 14. `dead: Vec<Job>` field
 - [x] 15. `expire(now)`: expired taken jobs → back of `waiting`, or → `dead` after 3 tries (D4, D5, D10)
       Watch out: collect expired IDs first, then remove (can't remove while looping)
-- [ ] 16. Tests with fake time (`now + Duration`): expires at the limit; not before; dead after 3 tries; goes to the back
+- [x] 16. Tests with fake time (`now + Duration`): expires at the limit; not before; dead after 3 tries; goes to the back
 
 ## Part 3: Talking over TCP (`src/protocol.rs`, `src/main.rs`)
 
