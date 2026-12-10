@@ -223,7 +223,7 @@ The mentors leave the command text to us, so we chose it. Case-sensitive, one co
 |---|---|---|
 | `add <payload>` | `ok <id>` | Payload is everything after the first space (may contain spaces, never a newline). |
 | `take` | `job <id> <payload>` | A job was waiting. |
-| `take` | `empty, invalid command!` | Nothing is waiting. |
+| `take` | `empty` | Nothing is waiting. |
 | `confirm <id>` | `confirmed!` | The job was taken and is now done. |
 | `confirm <id>` | `error, reason: not taken` | Unknown ID, already confirmed, or timed out. |
 | anything else | `error, reason: <reason>` | Unknown command, empty payload, missing or non-numeric ID, extra text after `take`. |
@@ -268,6 +268,9 @@ Error reasons are owned `String`s: `Reply::Error(String)` and `parse` returns `R
 - `execute` gets `now` from its caller, like `Queue` does (D7), so it is tested without a socket or a real clock.
 - A failed `confirm` replies `Reply::Error("that job is not taken")`; `take` on an empty queue replies `Reply::Empty`.
 - A bad line becomes `Reply::Error(reason)` and the connection stays open (D33); only `?` on socket I/O ends the client (D16).
+
+### D37. `take` on an empty queue replies `empty`. (Decided, 2026-12-10)
+The reply text was `empty, invalid command!`, which sounded like an error. Found while testing by hand with `nc`. An empty queue is a normal answer, not a mistake by the client, so the reply is just `empty` (changes D33). Errors still start with `error`.
 
 ## Open questions
 

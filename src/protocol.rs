@@ -19,7 +19,7 @@ impl Reply {
         match self {
             Reply::Added(id) => format!("ok {}", id),
             Reply::Job(id, payload) => format!("job {} {}", id, payload),
-            Reply::Empty => String::from("empty, invalid command!"),
+            Reply::Empty => String::from("empty"),
             Reply::Confirmed => String::from("confirmed!"),
             Reply::Error(reason) => format!("error, reason: {}", reason),
         }
@@ -50,6 +50,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
             Ok(id) => Ok(Command::Confirm(id)),
             Err(_) => Err("confirm needs an ID!".to_string()),
         },
+        
         "" => Err("Empty command!".to_string()),
         _ => Err("Invalid or unknown command!".to_string()),
     }
@@ -115,7 +116,7 @@ mod tests {
     fn check_reply_lines() {
         assert_eq!(Reply::Added(5).to_line(), "ok 5");
         assert_eq!(Reply::Job(5, String::from("send email")).to_line(), "job 5 send email");
-        assert_eq!(Reply::Empty.to_line(), "empty, invalid command!");
+        assert_eq!(Reply::Empty.to_line(), "empty");
         assert_eq!(Reply::Confirmed.to_line(), "confirmed!");
         assert_eq!(Reply::Error("not taken".to_string()).to_line(), "error, reason: not taken");
     }
