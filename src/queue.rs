@@ -549,6 +549,64 @@ mod tests {
         }
     }
 
+    // The jobs of one list as (id, payload, tries). Deadlines are left out on purpose: after a
+    // restart they are new (D20), so they are the one thing that may differ.
+    fn summary(job: &Job) -> (u64, String, u32) {
+        (job.id, job.payload.clone(), job.tries)
+    }
+
+    type Summary = Vec<(u64, String, u32)>;
+
+    // Everything about a queue that has to survive a restart.
+    fn snapshot(queue: &Queue) -> (u64, Summary, Summary, Summary) {
+        let waiting = queue.waiting.iter().map(summary).collect();
+        let mut taken: Summary = queue.taken.values().map(|t| summary(&t.job)).collect();
+        taken.sort(); // a HashMap has no order, so sort before comparing
+        let dead = queue.dead.iter().map(summary).collect();
+
+        (queue.next_id, waiting, taken, dead)
+    }
+
+    #[test]
+    fn check_replaying_the_changes_gives_back_the_same_state() {
+        let now = Instant::now();
+        let mut queue = Queue::new();
+        let mut log = Vec::new(); // what jobs.log would hold: every change, in order
+
+        queue.add(String::from("one"));
+        queue.add(String::from("two"));
+        queue.add(String::from("three"));
+        queue.take(now); // job 1
+        queue.confirm(1);
+
+        // jobs 2 and 3 are taken and never confirmed: back to waiting twice, then dead
+        for round in 1..=2 {
+            queue.take(now);
+            queue.take(now);
+            queue.expire(now + TIME_LIMIT * round);
+        }
+        queue.add(String::from("four"));
+        queue.take(now);
+        queue.take(now);
+        queue.expire(now + TIME_LIMIT * 3);
+
+        // and some jobs left in the middle of their life
+        queue.add(String::from("five"));
+        queue.add(String::from("six with spaces"));
+        queue.take(now + TIME_LIMIT * 10); // job 4: its deadline is far away, it stays taken
+        queue.take(now); // job 5: expires below and goes behind job 6, with 1 try used
+        queue.expire(now + TIME_LIMIT * 4);
+
+        log.extend(queue.drain_changes());
+        let replayed = Queue::replay(log, now).unwrap();
+
+        // all four lists have something in them, so the comparison means something
+        assert_eq!(queue.dead.len(), 2);
+        assert_eq!(queue.taken.len(), 1);
+        assert_eq!(queue.waiting.len(), 2);
+        assert_eq!(snapshot(&replayed), snapshot(&queue));
+    }
+
     #[test]
     fn check_replay_error_names_the_line() {
         let changes = vec![Change::Add(1, String::from("a")), Change::Take(7)];

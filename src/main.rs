@@ -265,6 +265,30 @@ mod tests {
     }
 
     #[test]
+    fn check_restore_survives_a_kill_at_any_byte_of_the_log() {
+        // A real log, written by the real command path.
+        let path = storage::temp_log("kill_any_byte");
+        let mut queue = Queue::new();
+        let mut storage = Storage::open(&path).unwrap();
+        talk("add first\nadd second job\ntake\nconfirm 1\ntake\nadd third\n", &mut queue, &mut storage);
+        let log = std::fs::read_to_string(&path).unwrap();
+
+        // A kill can stop the file after any byte. Every such file must start the server.
+        let cut_path = storage::temp_log("kill_any_byte_cut");
+        for length in 0..=log.len() {
+            std::fs::write(&cut_path, &log[..length]).unwrap();
+            assert!(restore(&cut_path, Instant::now()).is_ok(), "log cut at byte {}", length);
+        }
+
+        // The whole file gives back the whole state: job 2 taken, job 3 waiting, next ID 4.
+        let mut restored = restore(&path, Instant::now()).unwrap();
+        let now = Instant::now();
+        assert_eq!(execute(Command::Take, &mut restored, now), Reply::Job(3, String::from("third")));
+        assert_eq!(execute(Command::Confirm(2), &mut restored, now), Reply::Confirmed);
+        assert_eq!(execute(Command::Add(String::from("new")), &mut restored, now), Reply::Added(4));
+    }
+
+    #[test]
     fn check_restore_refuses_a_damaged_log() {
         let path = storage::temp_log("restore_damaged");
         std::fs::write(&path, "add 1 job\nconfirm 1\n").unwrap(); // job 1 was never taken

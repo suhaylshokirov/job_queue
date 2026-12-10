@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 4, step 27: tests: replay gives back the same state; kill the server and restart it.
+**Now:** Parts 1 to 4 are done. Next: pick an optional extra (threads for several clients, or delayed jobs).
 
 ---
 
@@ -50,7 +50,8 @@ The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D3
 - [x] 24. Save, then `sync_all()`, **then** reply (D14, D22)
 - [x] 25. Replay `jobs.log` on startup (D19, D20); rebuild `next_id` (D23)
 - [x] 26. Half-written last line: cut it off; any other bad line: refuse to start (D21, D45)
-- [ ] 27. Tests: replay gives back the same state; kill the server and restart it
+- [x] 27. Tests: replay gives back the same state; kill the server and restart it
+      (`queue.rs` snapshot test, `main.rs` kill-at-any-byte test, `scripts/restart.sh`: D46)
 
 ## Optional extras
 
