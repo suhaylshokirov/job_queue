@@ -32,22 +32,32 @@ fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
 
 // Serves one client until it disconnects or an I/O error happens (D15, D16).
 fn handle_client(stream: TcpStream, queue: &mut Queue) -> io::Result<()> {
-    let reader = BufReader::new(&stream);
+    let mut reader = BufReader::new(&stream);
     let mut writer = &stream;
+    let mut line = String::new();
 
-    for line in reader.lines() {
-        let line = line?;
+    loop {
+        line.clear(); // read_line appends, so empty the buffer for each new line
+
+        // Ok(0) means the client closed the connection.
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+
+        // No newline at the end: the client vanished mid-line. Throw it away, never run it (D16).
+        let Some(text) = line.strip_suffix('\n') else {
+            return Ok(());
+        };
+        let text = text.strip_suffix('\r').unwrap_or(text); // accept "\r\n" like lines() did
 
         // A bad command gets an error reply; the connection stays open (D33).
-        let reply = match parse(&line) {
+        let reply = match parse(text) {
             Ok(command) => execute(command, queue, Instant::now()),
             Err(reason) => Reply::Error(reason),
         };
 
         writeln!(writer, "{}", reply.to_line())?;
     }
-
-    Ok(())
 }
 
 fn main() {
@@ -69,7 +79,49 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::net::Shutdown;
     use std::time::Duration;
+
+    // Runs handle_client against a real loopback socket. The client sends `input`,
+    // closes its sending side, and we return everything the server replied.
+    fn talk(input: &str, queue: &mut Queue) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap(); // port 0: the OS picks a free one
+        let address = listener.local_addr().unwrap();
+        let input = String::from(input);
+
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(input.as_bytes()).unwrap();
+            stream.shutdown(Shutdown::Write).unwrap();
+            let mut replies = String::new();
+            stream.read_to_string(&mut replies).unwrap();
+            replies
+        });
+
+        let (stream, _) = listener.accept().unwrap();
+        handle_client(stream, queue).unwrap();
+        client.join().unwrap()
+    }
+
+    #[test]
+    fn check_handle_client_answers_every_line() {
+        let mut queue = Queue::new();
+
+        assert_eq!(talk("add a\ntake\n", &mut queue), "ok 1\njob 1 a\n");
+    }
+
+    #[test]
+    fn check_handle_client_drops_a_half_sent_line() {
+        let mut queue = Queue::new();
+
+        // the last line has no newline: the client vanished mid-sentence (D16)
+        assert_eq!(talk("add a\nadd ghost", &mut queue), "ok 1\n");
+        // only job 1 exists; "ghost" was never added
+        let now = Instant::now();
+        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(1, String::from("a")));
+        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Empty);
+    }
 
     #[test]
     fn check_execute_add_then_take() {

@@ -278,6 +278,13 @@ The first line of `execute` is `queue.expire(now)`, so it runs once per command,
 - Effect on `confirm`: a job that expired before the `confirm` arrives is already back in `waiting`, so the confirm gets `error that job is not taken`. Late is too late.
 - Effect on `take`: an expired job can be handed out again by the very `take` that noticed it, since `expire` runs first.
 
+### D39. `handle_client` reads with `read_line`, not `lines()`, so a half-sent line is dropped. (Decided, 2026-12-10)
+D16 says a line with no newline before the connection closed is thrown away. `BufRead::lines()` cannot do that: it returns the last piece of text even without a newline, so `printf 'add ghost' | nc ...` really added a job. Found by testing the real server by hand.
+- `handle_client` loops on `read_line` into one reused `String` (cleared each round). `Ok(0)` = client closed; a line that does not end in `\n` = half-sent, return `Ok(())` without running it.
+- It strips `\n`, then one optional `\r`, which is what `lines()` did, so `nc` and telnet-style `\r\n` clients still work.
+- Errors (`?`) are unchanged: a reset or a write to a closed socket ends that client only, `main` logs `client error: …` and accepts the next one (D16). Invalid UTF-8 is also an error that ends that client.
+- Tested with a real loopback socket on port 0 (`talk` helper in `main.rs` tests).
+
 ## Open questions
 
 None right now.
