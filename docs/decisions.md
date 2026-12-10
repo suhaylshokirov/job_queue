@@ -285,6 +285,12 @@ D16 says a line with no newline before the connection closed is thrown away. `Bu
 - Errors (`?`) are unchanged: a reset or a write to a closed socket ends that client only, `main` logs `client error: …` and accepts the next one (D16). Invalid UTF-8 is also an error that ends that client.
 - Tested with a real loopback socket on port 0 (`talk` helper in `main.rs` tests).
 
+### D40. The end-to-end check is a bash script, `scripts/try.sh`, using `/dev/tcp`. (Decided, 2026-12-10)
+Unit tests (D36, D39) cover the pieces; the script talks to the real binary over a real socket, like a mentor's test script would.
+- It builds, starts its own server and stops it on exit (`trap … EXIT`), so it always begins with an empty queue and never leaves a server behind.
+- No extra tools: bash opens the socket itself (`exec 3<>/dev/tcp/host/port`). One `ask` sends a line and reads one reply line with a 2 s timeout, so a missing reply fails instead of hanging.
+- It covers the happy path, every kind of bad input, a half-sent line (D16, D39), a client leaving and another arriving, and the time limit with 3 tries (D4, D5). It waits `TIME_LIMIT + 1` seconds each time, so it takes about 12 s.
+
 ## Open questions
 
 None right now.
