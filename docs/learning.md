@@ -287,3 +287,251 @@ instead".
 
 **For the 1-1:** "`impl` blocks take no visibility. `pub` goes on the type and on each method
 separately."
+
+## Networking (TCP)
+
+### Q11. What do I need to know about TCP in Rust? (2026-12-09)
+
+**What TCP gives you.** A reliable, ordered *stream of bytes* between two programs. Bytes arrive
+in the order they were sent, or the connection breaks. It does **not** keep message boundaries:
+one `write` can arrive as two pieces, and two writes can arrive glued together. So a protocol
+needs *framing*. Ours is "one command per line, ending in `\n`" (D32). Never assume one read is
+one command.
+
+**The two roles.**
+- The server *binds* to an address (`IP:port`) and *listens*. `127.0.0.1` = this machine only;
+  `0.0.0.0` = every network interface.
+- A client *connects* to that address. For each client the server's `accept` gives back a
+  **new** socket just for that client. The listening socket stays and keeps accepting.
+
+**The types (all in `std::net`, no crates).**
+- `TcpListener::bind(addr) -> io::Result<TcpListener>`: fails if the port is taken or not allowed.
+  Binding to port `0` lets the OS pick a free port; `local_addr()` tells you which. Handy for tests.
+- `listener.accept() -> io::Result<(TcpStream, SocketAddr)>`: blocks until a client arrives.
+  `listener.incoming()` is the same thing as an endless iterator of `io::Result<TcpStream>`.
+- `TcpStream`: one connection. It implements `Read` and `Write`, and so does `&TcpStream`, which
+  is how you can read and write the same connection without cloning it.
+- Dropping a `TcpStream` closes the connection. There is no `close()`.
+
+**Reading lines.** A raw `read` returns whatever bytes happen to be there, so wrap the stream in
+`BufReader` and read whole lines:
+- `read_line(&mut String)` keeps the `\n` and returns `Ok(0)` when the client has closed the
+  connection (end of file). That `Ok(0)` is how you notice a client left.
+- `.lines()` gives `io::Result<String>` per line, with `\n` and `\r\n` removed. `telnet` sends
+  `\r\n`, `nc` sends `\n`; `lines()` copes with both.
+- Bytes that aren't valid UTF-8 come back as an `Err` (`ErrorKind::InvalidData`), not a panic.
+
+**Writing.** Use `write_all` (or `writeln!`), not `write`: `write` may send only part of the
+bytes and tells you how many, `write_all` loops until everything is sent. `TcpStream` itself is
+unbuffered, so nothing is held back. If you wrap it in a `BufWriter` you must `flush()`.
+
+**Blocking.** `accept`, `read_line` and `read` all *wait* until something happens. With one
+thread (D15) the server is stuck inside whichever call it's in. Other clients that connect
+meanwhile are not refused: the OS finishes the connection and holds them in a queue (the
+*backlog*), and they sit there until we call `accept` again. A client that connects and says
+nothing blocks everyone: `set_read_timeout(Some(Duration))` makes the read give up with an
+error (`WouldBlock` on Linux/macOS, `TimedOut` on Windows). A zero `Duration` is itself an error.
+
+**Errors are normal.** Clients vanish: `ConnectionReset`, `BrokenPipe` (writing to a closed
+connection), a timeout. Rust ignores the `SIGPIPE` signal, so a write to a dead client returns
+`Err` instead of killing the process. That is why D16 says no `unwrap()` on socket I/O: a
+function like `handle_client(stream, &mut queue) -> io::Result<()>` uses `?`, and `main` matches
+on the result, prints it to stderr and goes on to the next client.
+
+**Ownership fits neatly.** The `Queue` lives in `main`, outlives every connection, and is lent
+as `&mut Queue` to one connection at a time. One thread means no `Arc` or `Mutex`. Those only
+appear if we do the "several clients with threads" extra.
+
+**Restarts.** On Unix, std sets `SO_REUSEADDR` when binding a listener, so after killing and
+restarting the server you can bind the same port again at once (Part 4 tests rely on this).
+
+**Trying it by hand.** Start the server, then `nc 127.0.0.1 <port>` and type a line.
+`printf 'TAKE\n' | nc 127.0.0.1 <port>` is a one-shot version.
+
+**Shape of the server (what step 19 builds):**
+1. `bind` once.
+2. Loop over `incoming()`; a failed accept is logged, not fatal.
+3. For each stream: read a line, `expire(now)` (D4), parse (`protocol.rs`), call the queue, write
+   one reply line.
+4. Stop that client on EOF or on any error; go back to step 2.
+
+**For the 1-1:** "TCP is an ordered byte stream with no message boundaries, so we frame with
+newlines and read through a `BufReader`. `read_line` returning `Ok(0)` means the client closed.
+Reads block, so one thread serves one client at a time. Socket errors are values, not panics, so
+we use `?` and never `unwrap()`. Dropping the `TcpStream` closes it."
+
+## Strings and lifetimes
+
+### Q12. What is `&'static str`? (2026-12-10)
+
+**The pieces.** `str` is text stored somewhere; you never hold it directly. `&str` is a borrowed
+view of text that something else owns (like `line: &str` in `parse`). `String` owns its text on
+the heap and can grow. `'static` is a lifetime label: the borrowed text stays valid for the
+whole run of the program.
+
+**Why a literal is `'static`.** The text you write in quotes (`"missing payload"`) is placed
+inside the compiled program itself. It exists from start to end and nothing can free it, so a
+reference to it can never dangle.
+
+**Why `Reply::Error` holds a `&'static str`.** A borrow must say who owns the text and how long
+it lives. In a function signature Rust fills that in (the returned `&str` borrows from the
+argument). Inside an `enum` or `struct` there is no argument, so plain `Error(&str)` fails with
+`missing lifetime specifier`. Two fixes: name a lifetime (`Reply<'a>`, `Error(&'a str)`), which
+spreads to every use of `Reply`; or say `'static`, "this text lives forever", so a `Reply`
+stands alone. Our reasons are literals, so `'static` is true and much simpler.
+
+**Why `parse` also returns it.** (Tested with `rustc`: plain `&str` would compile in `parse`
+alone.) But `main` will put the reason straight into `Reply::Error(reason)`, which needs
+`'static`. A plain `&str` from `parse` would be tied to `line` and could not be stored there.
+
+**What would break.** `Err(format!("unknown command {}", word))` builds a `String` at runtime.
+That is not `'static`, so it won't compile with this type. You would change the type to
+`Result<Command, String>` and `Reply::Error(String)`.
+
+**For the 1-1:** "A reference stored in a struct or enum needs a lifetime. Our error texts are
+literals that live for the whole program, so `&'static str` lets `Reply` carry them without a
+lifetime parameter."
+
+### Q13. What does `#[derive(Debug, PartialEq)]` do, and why are they together? (2026-12-10)
+
+**`derive`** asks the compiler to write a standard `impl` of a trait for our type. Without it we
+would write by hand what the compiler can generate. You list the traits in the brackets.
+
+**`PartialEq`** gives `==` and `!=`. Derived: two values are equal when they are the same
+variant and all their fields are equal. `Confirm(7) == Confirm(7)` is true, `Confirm(1) ==
+Confirm(2)` is false, `Take == Confirm(1)` is false. Without it: error E0369, "binary operation
+`==` cannot be applied to type `Command`". "Partial" is a maths word, not "half-implemented"
+(it matters for floats, where `NaN != NaN`).
+
+**`Debug`** gives `{:?}` formatting: `Confirm(7)` prints as `Confirm(7)`. Without it: error
+E0277, "`Command` doesn't implement `Debug`".
+
+**Why together.** They are separate traits. We list both because `assert_eq!(a, b)` needs both:
+`==` to compare, and `Debug` to print `left` and `right` when they differ. Missing either one is
+a compile error in the tests. (The type's fields must have the traits too: `String` and `u64`
+do.)
+
+**For the 1-1:** "`derive` makes the compiler write the trait impl. `PartialEq` gives `==`,
+`Debug` gives `{:?}`. `assert_eq!` needs both, so the tests don't compile without them."
+
+### Q14. Why is `#[derive(Debug, PartialEq)]` written twice, once for `Command` and once for `Reply`? Could one at the top cover both? (2026-12-10)
+
+**An attribute applies to the one item right after it.** `#[derive(...)]` is glued to the next
+`enum` (or `struct`), and only that one. Rust has no "derive for everything below" form. Each
+type is its own thing and gets its own list of traits.
+
+**Why not one at the top.** The two types need not have the same traits. A type with an `f64`
+field could not derive `Eq`; a type that holds a `File` could not derive `Clone`. Writing it per
+type keeps the choice per type. Here both need the same two (the tests compare and print both),
+so the lines look like copies.
+
+**What would happen with one at the top.** It would attach to `Command` only. `Reply` would have
+no `PartialEq`/`Debug`, and `assert_eq!(Reply::Empty.to_line(), ...)` would still work (it
+compares `String`s) but anything comparing a `Reply` itself would fail with E0369.
+
+**Ways to avoid repeating it.** A `macro_rules!` that wraps both enums can do it, but for two
+types the repetition is cheaper than the macro. Leave it.
+
+**For the 1-1:** "A `derive` attribute applies only to the item right after it, so each type
+lists its own traits. They can differ per type; here both need `Debug` and `PartialEq` for tests."
+
+### Q15. Why `Reply`, and why did we choose `String` over `&'static str` for the error? (2026-12-10)
+
+**Why `Reply` exists.** The `Queue` returns Rust values (`u64`, `Option<(u64, String)>`, `bool`).
+The client needs lines of text (`ok 5`, `job 5 send email`, `empty`, `error not taken`). `Reply`
+sits between them: one variant per kind of answer, and `to_line` turns it into text. `Command`
+is what the client's line means, `Reply` is what the server's answer means. It is not used yet
+because the code that connects `parse`, the queue and the socket (the `main.rs` loop) is not
+written. The text stays in the protocol file (D12, D33), so changing `ok 5` to `OK 5` touches
+one file, and the reply text can be tested without a socket.
+
+**Why `&'static str` was an option.** A reference in an enum must say how long its text lives.
+`'static` says "the whole program". Our reasons are string literals, which already live that
+long, so it is true and costs nothing, and it avoids a lifetime parameter on `Reply`. We don't
+"need" it to live forever; `'static` is just the simplest promise that is true.
+
+**Why we chose `String` (D35).** A `String` owns its text, so there is no lifetime to explain.
+Cost: one small allocation per bad command. Bonus: messages can be built at runtime.
+Changes: `Error(String)`, `Result<Command, String>`, and `Err(String::from("..."))`.
+
+**For the 1-1:** "`Reply::Error` holds a `String` because a `String` owns its text, so `Reply`
+doesn't borrow from anything and needs no lifetime. A `&'static str` would also work for our
+literal messages, but it needs lifetime rules I didn't need here."
+
+### Q16. What does `format!` do, and why not just `String::from`? (2026-12-10)
+
+**`format!`** works like `println!`, but instead of printing it returns a `String`.
+`format!("ok {}", 5)` gives the `String` `"ok 5"`. Each `{}` is replaced by the next argument.
+
+**`String::from`** only converts one existing piece of text into a `String`. It cannot insert
+anything. `String::from("ok")` is fine. `String::from("ok", id)` does not compile (it takes one
+argument), and `String::from(id)` fails too because `u64` is not text.
+
+**So the rule in `to_line`:** a fixed text with nothing to fill in (`Empty`, `Confirmed`) uses
+`String::from("empty")`. A text with a value in it (`Added(id)`, `Job(id, payload)`,
+`Error(reason)`) uses `format!`.
+
+**Without `format!`** we would build the string by hand: `let mut s = String::from("ok "); s.push_str(&id.to_string());`.
+Same result, more steps, and it gets worse with three parts like `job <id> <payload>`.
+
+**For the 1-1:** "`format!` builds a `String` from a template and values, like `println!` that returns
+instead of printing. `String::from` only converts a fixed `&str`, so I use it for replies with no
+values and `format!` for replies that include an id or payload."
+
+### Q17. Why does `parse` take `&str` and return `Result`? (2026-12-10)
+
+**`&str` in.** `parse` only reads the line, so it borrows it. A `String` parameter would take the
+line away from the caller. `&str` accepts literals (the tests) and `&line` from a `String` (`main`),
+so one signature covers both. The only copy is `rest.to_string()` inside `Command::Add`, because
+the `Command` must outlive the line.
+
+**`Result` out.** The client can send anything, so parsing can fail. `Ok(Command)` means the line
+was valid; `Err(reason)` means it wasn't and says why. `Option` would lose the reason (D33 wants one).
+`panic!` would crash the server for everyone (D16: a bad command gets an `error` reply and the
+connection stays open). A `Command::Invalid` variant mixes "what was asked" with "it was wrong".
+`Result` is the standard "might fail" type, and the compiler makes the caller handle `Err`.
+
+**For the 1-1:** "`parse` borrows the line as `&str` because it only reads it. It returns `Result`
+because the input can be bad: `Ok` is the command, `Err` is the reason, so the server can reply with
+an error instead of crashing."
+
+### Q18. Why `unwrap_or` and not `unwrap()`? What is `?`? (2026-12-10)
+
+**`unwrap_or`.** `split_once(' ')` returns `Option<(&str, &str)>`: `Some((before, after))` if there
+is a space, `None` if not. `take` is a valid command with no space, so `None` is normal input.
+`unwrap()` panics on `None`; one `take` would crash the client's handler. `unwrap_or(default)`
+uses a fallback instead. Ours is `(line, "")`: the whole line is the command word, nothing after
+it. It takes **one** argument, so the pair needs its own parentheses: `unwrap_or((line, ""))`.
+
+**`?`.** After a `Result` (or `Option`), `x?` means: on `Ok(v)` give me `v` and continue; on
+`Err(e)` return `Err(e)` from this function now. It only works inside a function that returns a
+`Result` (or `Option`), with a matching or convertible error type. We don't use it in `parse`:
+`str::parse::<u64>` fails with `ParseIntError` but `parse` returns our own `String` reason, so
+`match` lets us swap in our message. It will appear in I/O code (`stream.write_all(..)?`).
+
+**For the 1-1:** "`unwrap` would panic when there is no space, as in `take`, which is valid, so I
+give `unwrap_or` a default. `?` returns the error early to the caller instead of handling it here."
+
+### Q19. What does `rest.parse::<u64>()` do, and why that odd syntax instead of `parse(u64)`? (2026-12-10)
+
+**What it does.** `parse` is a method on `&str` that tries to read the text as another type. With
+`u64` it turns `"7"` into `7`. It returns `Result<u64, ParseIntError>` because the text may not be a
+number: `"abc"`, `"-1"` (a `u64` can't be negative), `"1 2"` and `""` all give `Err`. Our `match`
+maps `Ok(id)` to `Command::Confirm(id)` and `Err(_)` to our own message (the `_` means "there is an
+error value but I don't need it").
+
+**Why `::<u64>` and not `(u64)`.** Parentheses hold *values* (exist while the program runs); angle
+brackets hold *types* (used by the compiler while building). `u64` is a type, so it goes in `< >`,
+like `Vec<String>`. `parse` is generic: `fn parse<F>(&self) -> Result<F, ..>`; `::<u64>` fills in `F`,
+and the compiler builds the `u64` version. The `::` (the "turbofish") is needed in expressions
+because `parse<u64>()` would read as the comparison operators `<` and `>`. In type positions
+(`Vec<u64>`, `Result<..>`) no `::` is needed.
+
+**Without the turbofish:** `let id: u64 = rest.parse().unwrap();` — the variable's type tells
+`parse` what to make. In a `match` there's no variable, so we write the turbofish.
+
+**Typo we hit:** `rest::parse::<u64>()` (path) vs `rest.parse::<u64>()` (method call on a variable).
+
+**For the 1-1:** "`parse::<u64>()` reads the text as a `u64`. The type goes in angle brackets because
+it's a type argument, not a value. It returns a `Result` since the text may not be a number, and I
+`match` on it to build the command or my own error message."

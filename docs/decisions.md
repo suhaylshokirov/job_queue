@@ -10,7 +10,7 @@ Every design decision for the job queue, newest at the bottom.
 
 - Rust standard library only. No crates.
 - The server runs on one thread.
-- Three commands: add, take, confirm. Their exact text comes from the mentors with the test scripts.
+- Three commands: add, take, confirm. The mentors leave the exact text to us (D33).
 
 ## Decision log
 
@@ -207,13 +207,62 @@ then return the IDs of each outcome.
 **Known gap:** `HashMap` order is random, so if several jobs expire in one call their order in
 `waiting` is undefined. Sorting `expired` would fix it; not done yet.
 
+### D32. The "plain text network connection" is TCP, one command per line. (Decided, 2026-12-09)
+The server uses `std::net::TcpListener` / `TcpStream`. A command is one line ending in `\n`
+(a trailing `\r` is tolerated); each reply is one line ending in `\n`.
+**Why:** the brief only says "plain text network connection". TCP is the reading that fits:
+a connection that stays open, lines in and lines out, and test scripts that need an address and
+port. UDP has no connection to read lines from. The user chose TCP on 2026-12-09.
+**Revisit:** if the mentors' command text turns out to use another framing (for example
+`\r\n` only, or a length prefix), only `protocol.rs` changes (D12).
+
+### D33. The protocol: three lowercase commands, one-line replies. (Decided, 2026-12-09)
+The mentors leave the command text to us, so we chose it. Case-sensitive, one command per line.
+
+| Client sends | Server replies | When |
+|---|---|---|
+| `add <payload>` | `ok <id>` | Payload is everything after the first space (may contain spaces, never a newline). |
+| `take` | `job <id> <payload>` | A job was waiting. |
+| `take` | `empty, invalid command!` | Nothing is waiting. |
+| `confirm <id>` | `confirmed!` | The job was taken and is now done. |
+| `confirm <id>` | `error, reason: not taken` | Unknown ID, already confirmed, or timed out. |
+| anything else | `error, reason: <reason>` | Unknown command, empty payload, missing or non-numeric ID, extra text after `take`. |
+
+- Every reply is one line and starts with a word that says what kind it is (`ok`, `job`, `empty`, `confirmed`, `error`).
+- **Changed 2026-12-10:** the reply words were changed to the ones in `Reply::to_line` (the table above
+  shows them). Known oddity: the "nothing is waiting" reply says `invalid command!`, which is not what
+  it means (the command was valid). Kept as is for now; easy to change in `to_line` and its test.
+- A late confirm is rejected: after a timeout the job is back in `waiting` or in `dead`, so it
+  is not in `taken` and `confirm` returns `false` (D29). Rejecting is the safe side, because
+  the job may already be with another worker.
+- A bad command gets an `error` reply and the connection stays open. Only an I/O failure ends a client (D16).
+- `take` carries no ID: the server picks the oldest job (D1).
+- Parsing and reply text live in `protocol.rs` only (D12). The queue never sees text.
+- **Confirmed 2026-12-10:** these three commands (`add`, `take`, `confirm`) are the whole protocol.
+  No `quit`, `list`, `status` or other commands. Anything else gets `error unknown command`.
+**Revisit:** the reply words are cheap to change before `protocol.rs` has callers.
+
+### D34. Defaults for the rest. (Decided, 2026-12-09)
+- Address and port: `127.0.0.1:4747` (changed from 7878 on 2026-12-10: 7878 is the port from
+  the Rust book, so many people's servers use it and ours could clash). Valid range for our own
+  pick: 1024–49151, because 0–1023 needs root and 49152+ is handed out by the OS to outgoing
+  connections. It lives in one constant, `ADDRESS` in `main.rs`.
+- `jobs.log` lives in the folder the server is started from.
+- No read timeout for now. **Known gap:** a client that connects and says nothing blocks
+  everyone (D15). Revisit after Part 4.
+- The time limit stays a fixed 3 seconds (D26).
+
+### D35. `Reply::Error` and `parse` use `String`, not `&'static str`. (Decided, 2026-12-10)
+Error reasons are owned `String`s: `Reply::Error(String)` and `parse` returns `Result<Command, String>`.
+- A `String` owns its text, so `Reply` borrows from nothing and needs no lifetime reasoning.
+- The alternative was `&'static str`: it also works because every reason is a string literal, and
+  it avoids a heap allocation per error. We did not pick it because it needs lifetime rules
+  (`'static`, and why `parse` must return it too) that are harder to explain than they are worth here.
+- Cost: one small allocation per bad command. Irrelevant, since it only happens when a client
+  sends a bad line.
+- Bonus: a reason can now be built at runtime, e.g. `format!("unknown command {}", word)`.
+- Tests compare with `Err(String::from("..."))`.
+
 ## Open questions
 
-- What does *take* reply when nothing is waiting?
-- What does *confirm* reply for an unknown ID, or for a job that already timed out?
-- A worker confirms after its time ran out and the job went to someone else: accept or reject?
-- What is the time limit? Fixed, or set per job? (For now: 3 seconds, fixed, D26.)
-- Where does `jobs.log` live: the folder the server is started from, or a path given at startup?
-- Which TCP address and port does the server listen on? (The test scripts will expect one.)
-- A client connects and then sends nothing: with one connection at a time it blocks everyone.
-  Add a read timeout that drops silent clients? How long?
+None right now.

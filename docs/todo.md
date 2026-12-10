@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 2 is done. Part 3 (step 17) is blocked until the mentors send the command text.
+**Now:** Part 3, step 19: `main.rs` reads a line, calls `parse`, runs the command on the queue, writes the `Reply` (D15, D33).
 
 ---
 
@@ -35,14 +35,14 @@ No network, files or clock: the caller passes `now` in (D7, D13).
 
 ## Part 3: Talking over TCP (`src/protocol.rs`, `src/main.rs`)
 
-**Blocked:** needs the exact command text from the mentors.
+The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D34).
 
-- [ ] 17. `protocol.rs`: turn a line of text into a command (and a reply into text)
-- [ ] 18. Tests for parsing, including bad input
+- [x] 17. `protocol.rs`: turn a line of text into a command (and a reply into text)
+- [x] 18. Tests for parsing, including bad input
 - [ ] 19. `main.rs`: listen, accept one client at a time (D15), read lines, call the queue, write the reply
 - [ ] 20. Call `expire(Instant::now())` at the start of each command (D4)
 - [ ] 21. A broken connection ends only that client, never the server; no `unwrap()` on socket I/O (D16)
-- [ ] 22. Run the mentors' test scripts
+- [ ] 22. Try it by hand with `nc` (and write our own test script)
 
 ## Part 4: Surviving a restart (`src/storage.rs`)
 
@@ -59,8 +59,6 @@ No network, files or clock: the caller passes `now` in (D7, D13).
 
 ---
 
-## Waiting on the mentors
+## Open questions
 
-See *Open questions* in [decisions.md](decisions.md): the command text, the reply when
-nothing is waiting, the reply for an unknown confirm, the time limit, the address and port,
-and where `jobs.log` lives.
+None right now. See [decisions.md](decisions.md).
