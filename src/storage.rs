@@ -39,9 +39,20 @@ fn parse_id(text: &str) -> Result<u64, String> {
     text.parse().map_err(|_| format!("'{}' is not a job ID", text))
 }
 
+// The part of the text that is made of complete lines: everything up to and including the
+// last '\n'. A last line with no '\n' was still being written when the server was killed (D21).
+fn whole_lines(text: &str) -> &str {
+    match text.rfind('\n') {
+        Some(index) => &text[..=index],
+        None => "", // no '\n' at all: the only line is a half line (or the file is empty)
+    }
+}
+
 // Reads jobs.log back into the changes it holds, in order (D17). A missing file is a
 // server that never ran here before: no changes.
-// A line that makes no sense is an error, not something to skip (D21).
+// A last line with no '\n' is cut off the file and ignored: it was never saved and never
+// replied to (D21), and left there, the next change would be glued onto it.
+// Any other line that makes no sense is an error, not something to skip (D21).
 pub fn load(path: &str) -> io::Result<Vec<Change>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -49,8 +60,10 @@ pub fn load(path: &str) -> io::Result<Vec<Change>> {
         Err(e) => return Err(e),
     };
 
+    let whole = whole_lines(&text);
+
     let mut changes = Vec::new();
-    for (index, line) in text.lines().enumerate() {
+    for (index, line) in whole.lines().enumerate() {
         let change = parse_line(line).map_err(|reason| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -58,6 +71,14 @@ pub fn load(path: &str) -> io::Result<Vec<Change>> {
             )
         })?;
         changes.push(change);
+    }
+
+    // Cut the half line only now that the rest is known to be good: a damaged file
+    // stays exactly as it was, so a person can look at it.
+    if whole.len() < text.len() {
+        let file = OpenOptions::new().write(true).open(path)?;
+        file.set_len(whole.len() as u64)?;
+        file.sync_all()?;
     }
 
     Ok(changes)
@@ -227,6 +248,63 @@ mod tests {
         let path = temp_log("load_missing"); // temp_log deletes the file
 
         assert_eq!(load(&path).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn check_whole_lines_drops_only_the_unfinished_last_line() {
+        assert_eq!(whole_lines(""), "");
+        assert_eq!(whole_lines("add 1 a\n"), "add 1 a\n");
+        assert_eq!(whole_lines("add 1 a\nadd 2 ha"), "add 1 a\n");
+        assert_eq!(whole_lines("add 1 ha"), "");
+        assert_eq!(whole_lines("\n"), "\n");
+    }
+
+    #[test]
+    fn check_load_cuts_a_half_written_last_line_off_the_file() {
+        let path = temp_log("load_half_line");
+        fs::write(&path, "add 1 a\nadd 2 hal").unwrap();
+
+        assert_eq!(load(&path).unwrap(), vec![Change::Add(1, String::from("a"))]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "add 1 a\n");
+    }
+
+    #[test]
+    fn check_load_cuts_a_half_line_even_if_it_looks_complete() {
+        // "take 1" parses, but without its '\n' it was never saved or replied to.
+        let path = temp_log("load_looks_complete");
+        fs::write(&path, "add 1 a\ntake 1").unwrap();
+
+        assert_eq!(load(&path).unwrap(), vec![Change::Add(1, String::from("a"))]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "add 1 a\n");
+    }
+
+    #[test]
+    fn check_load_of_a_file_with_only_a_half_line_empties_it() {
+        let path = temp_log("load_only_half_line");
+        fs::write(&path, "add 1 ha").unwrap();
+
+        assert_eq!(load(&path).unwrap(), Vec::new());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn check_the_next_append_after_a_cut_starts_on_a_clean_line() {
+        let path = temp_log("append_after_cut");
+        fs::write(&path, "add 1 a\nadd 2 hal").unwrap();
+
+        load(&path).unwrap();
+        Storage::open(&path).unwrap().append(&[Change::Take(1)]).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "add 1 a\ntake 1\n");
+    }
+
+    #[test]
+    fn check_a_damaged_file_is_refused_and_left_untouched() {
+        let path = temp_log("load_damaged_untouched");
+        fs::write(&path, "bogus 1\nadd 2 hal").unwrap();
+
+        assert!(load(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "bogus 1\nadd 2 hal");
     }
 
     #[test]

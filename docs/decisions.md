@@ -331,8 +331,17 @@ Startup order in `main`: `restore(LOG_FILE, now)` (load + replay) → open the l
 - **A change that makes no sense** (`take 5` when job 5 is not waiting, `confirm` of a job that is not taken) makes `replay` return `Err("line N: ...")`: the file is damaged and the server refuses to start (D21). One change per line, so the change number is the line number.
 - **Why `replay` is on `Queue` and not a loop in `main`:** `Job` and `Taken` stay private (D29, D30), so only `queue.rs` can build them; and replay can be tested without a file.
 - **Why load everything into a `Vec` first:** the log is small and it makes `load` and `replay` testable on their own. A huge log would want a line-by-line read; not needed here.
-- **Not done yet (step 26):** `load` uses `lines()`, which cannot tell a half-written last line from a complete one, so `add 3 build rep` with no newline would be replayed as if it were whole. Step 26 makes `load` check for the final newline and cut the half line off the file (D21).
+- **Half-written last line (step 26, D21):** see D45.
 - `scripts/try.sh` now starts its server in a fresh temp folder, so replay finds an empty log and the script never touches a real `jobs.log` (D42's note).
+
+### D45. `load` cuts a half-written last line off the file; it never guesses. (Decided, 2026-12-10)
+Every complete line of `jobs.log` ends in `\n`, so a last line with no `\n` was being written when the server was killed. It was never synced and never replied to (D14, D22), so nothing is lost by dropping it (D21).
+- **`whole_lines(text)`** (private, pure) returns the text up to and including the last `\n`, or `""` if there is no `\n`. `load` parses only that part, so `lines()` can no longer mistake a half line for a whole one.
+- **`load` also truncates the file** to that length (`OpenOptions::new().write(true)`, `set_len`, `sync_all`). Without this the next `append` would be glued onto the half line and make a broken line in the middle of the file, which the next start would refuse.
+- **A half line that looks valid** (`take 1` with no `\n`) is cut too. A valid-looking line is not proof the whole command was written: `add 1 hello` could be a cut `add 1 hello world`.
+- **Order: parse first, cut after.** If a complete line is bad, `load` returns the error and does not touch the file, so a person can look at the damaged log. The cut happens only when everything else is good.
+- **Why in `load` and not in a separate function:** `load` is the only place that reads the file at startup, and a caller who forgot a second "repair" call would get the glued-line bug back. Cost: `load` writes to disk in one case, which the doc comment says.
+- **Not covered:** a command that wrote several lines and was killed in the middle leaves its first lines in the file (they end in `\n`). They are valid changes and replay accepts them; the client never got a reply, so it will retry.
 
 ## Open questions
 
