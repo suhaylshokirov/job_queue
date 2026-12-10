@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 4, step 24: add `sync_all()` after the write, and decide what a failed save does (D22, D42).
+**Now:** Part 4, step 25: replay `jobs.log` on startup (D19, D20); rebuild `next_id` (D23).
 
 ---
 
@@ -47,7 +47,7 @@ The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D3
 ## Part 4: Surviving a restart (`src/storage.rs`)
 
 - [x] 23. The queue reports what changed; write one line per change to `jobs.log` (D13, D17, D18)
-- [ ] 24. Save, then `sync_all()`, **then** reply (D14, D22)
+- [x] 24. Save, then `sync_all()`, **then** reply (D14, D22)
 - [ ] 25. Replay `jobs.log` on startup (D19, D20); rebuild `next_id` (D23)
 - [ ] 26. Half-written last line: cut it off; any other bad line: refuse to start (D21)
 - [ ] 27. Tests: replay gives back the same state; kill the server and restart it

@@ -58,8 +58,13 @@ fn handle_client(stream: TcpStream, queue: &mut Queue, storage: &mut Storage) ->
             Err(reason) => Reply::Error(reason),
         };
 
-        // Save what changed before replying: a reply is a promise (D14).
-        storage.append(&queue.drain_changes())?;
+        // Save what changed before replying: a reply is a promise (D14). If the save fails,
+        // the queue in memory has changed but the log has not. Carrying on would make the
+        // two disagree for good, so stop the server; a restart replays the log (D43).
+        if let Err(e) = storage.append(&queue.drain_changes()) {
+            eprintln!("cannot save to {LOG_FILE}: {e}; stopping the server");
+            std::process::exit(1);
+        }
 
         writeln!(writer, "{}", reply.to_line())?;
     }

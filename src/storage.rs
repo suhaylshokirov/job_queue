@@ -24,8 +24,15 @@ impl Storage {
         Ok(Storage { file })
     }
 
-    // Writes one line per change, at the end of the file.
+    // Writes one line per change, at the end of the file, and makes sure they
+    // reached the disk before returning (D22).
     pub fn append(&mut self, changes: &[Change]) -> io::Result<()> {
+        // Nothing changed (a bad command, an empty take...): nothing to write, and no
+        // reason to pay for a slow sync.
+        if changes.is_empty() {
+            return Ok(());
+        }
+
         // Build the whole text first and write it with a single call, so a command's
         // lines go to the file together, not in many tiny pieces.
         let mut text = String::new();
@@ -33,7 +40,11 @@ impl Storage {
             text.push_str(&to_line(change));
             text.push('\n');
         }
-        self.file.write_all(text.as_bytes())
+        self.file.write_all(text.as_bytes())?;
+
+        // write_all only hands the bytes to the operating system, which may keep them in
+        // memory for a while. sync_all waits until they are really on the disk.
+        self.file.sync_all()
     }
 }
 
@@ -93,5 +104,17 @@ mod tests {
         storage.append(&[]).unwrap();
 
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn check_append_reports_a_failed_write() {
+        let path = temp_log("failed_write");
+        fs::write(&path, "").unwrap(); // the file must exist to be opened read-only
+
+        // A file opened for reading only: every write to it fails.
+        let file = File::open(&path).unwrap();
+        let mut storage = Storage { file };
+
+        assert!(storage.append(&[Change::Take(1)]).is_err());
     }
 }

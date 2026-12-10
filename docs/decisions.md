@@ -309,10 +309,17 @@ Unit tests (D36, D39) cover the pieces; the script talks to the real binary over
 - `to_line` is private to `storage.rs`: the file format belongs to `storage` (D12). It depends on the `Change` type from `queue`, but never calls the queue.
 - `handle_client` calls `storage.append(&queue.drain_changes())?` after the command ran and **before** the reply is written (D14). `LOG_FILE = "jobs.log"` is a constant in `main.rs` (D34); `jobs.log` is in `.gitignore`.
 - `main` opens the log before accepting clients and stops with a message if it cannot (`expect`): a server that can't save must not make promises.
-- **Not done yet (step 24):** `sync_all()` (D22). Until then "saved" only means "handed to the operating system".
-- **Open for step 24:** if `append` fails in `handle_client`, `?` ends that client with no reply, but the queue in memory already changed and the log did not. Decide whether that should stop the server.
+- `sync_all()` and the failed-save rule were added in step 24: see D43.
 - **Step 25:** `scripts/try.sh` starts its server in the repo folder, so once startup replays `jobs.log` the script needs an empty log (e.g. run the server from a temp folder).
 - Tests use `storage::temp_log(name)`: a fresh file in the system temp folder, one name per test, because tests run in parallel.
+
+### D43. `append` syncs before returning; a failed save stops the server. (Decided, 2026-12-10)
+`Storage::append` writes the text, then calls `self.file.sync_all()`, and only then returns `Ok` (D22). It returns early without touching the file when the change list is empty, so a bad command or an empty `take` costs no disk sync.
+- **Why sync:** `write_all` only hands the bytes to the operating system, which may hold them in memory for a while. A power cut then loses a change the client was already told about (D14).
+- **A failed save stops the server:** in `handle_client`, if `append` returns `Err`, print the reason to stderr and `std::process::exit(1)`. No reply is sent.
+- **Why stop and not carry on:** when `append` fails, the queue in memory has already changed and the log has not. If the server kept running, later commands would be saved on top of a log that is missing that change, and after a restart the queue would not match what clients were told. Stopping loses nothing: a restart replays the log (D19) and ends in the last state that really was saved.
+- **Other options rejected:** (1) end only that client with `?` (the old behaviour): memory and log stay different. (2) Reply with an error and undo the change in memory: needs an "undo" for every change, a lot of code for a disk that is already failing.
+- **Not covered by a test:** `process::exit` cannot run inside a test. The part that can fail, `append` returning `Err` on a failed write, is tested with a file opened read-only. Real durability after `sync_all` cannot be tested without pulling the plug.
 
 ## Open questions
 
