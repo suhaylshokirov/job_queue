@@ -74,8 +74,8 @@ never call each other. See [diagram 3](diagrams/03-big-picture.md).
 format or the queue rules touches one file.
 
 ### D13. The queue never touches the network, files or the clock. (Tentative, 2026-12-07)
-The caller passes the current time in (`now`). The queue returns its answer plus what changed,
-and `main` hands the changes to `storage`.
+The caller passes the current time in (`now`). The queue returns its answer plus what changed
+(collected in a list, see D41), and `main` hands the changes to `storage`.
 **Why:** tests can fake the passing of time instead of sleeping, and need no sockets or files.
 
 ### D14. Save the change before replying. (Tentative, 2026-12-07)
@@ -186,7 +186,8 @@ breaking `main.rs`. Turning `true`/`false` into reply text is the network code's
 `bool` later is a small change if more error kinds appear.
 
 ### D30. What is `pub`: the `Queue` struct and `new`, `add`, `take`, `confirm`, `expire`. Everything else stays private. (Decided, 2026-12-09)
-`Queue`'s fields (`next_id`, `waiting`, `taken`, `dead`), `Job` and `Taken` are private. `pub` is set per
+`Queue`'s fields (`next_id`, `waiting`, `taken`, `dead`, and later `changes`), `Job` and `Taken` are private.
+(D41 adds `Change` and `drain_changes` to the public items.) `pub` is set per
 item: `pub struct Queue` doesn't open the fields, and `impl` blocks take no `pub` of their own.
 **Why:** `main.rs` is outside the `queue` module, so it needs the type and the five methods and
 nothing more. With private fields the only way to change a queue is through its methods: nobody
@@ -202,8 +203,8 @@ to the back of `waiting` if `tries < 3`, to `dead` otherwise (D5, D10).
 code's job (D7). Tests can look at `waiting`, `taken` and `dead` directly.
 **Why two loops:** you can't remove from `taken` while looping over it; the collected `Vec<u64>`
 ends the borrow first. The `unwrap()` is safe because each ID was just read from `taken`.
-**Revisit:** Part 4 (step 23) needs to log `retry <id>` / `dead <id>` (D18), so `expire` may
-then return the IDs of each outcome.
+**Revisit:** Part 4 (step 23) needs to log `retry <id>` / `dead <id>` (D18). Done in D41: `expire` still
+returns nothing; it records `Retry`/`Dead` changes on the side.
 **Known gap:** `HashMap` order is random, so if several jobs expire in one call their order in
 `waiting` is undefined. Sorting `expired` would fix it; not done yet.
 
@@ -290,6 +291,28 @@ Unit tests (D36, D39) cover the pieces; the script talks to the real binary over
 - It builds, starts its own server and stops it on exit (`trap … EXIT`), so it always begins with an empty queue and never leaves a server behind.
 - No extra tools: bash opens the socket itself (`exec 3<>/dev/tcp/host/port`). One `ask` sends a line and reads one reply line with a 2 s timeout, so a missing reply fails instead of hanging.
 - It covers the happy path, every kind of bad input, a half-sent line (D16, D39), a client leaving and another arriving, and the time limit with 3 tries (D4, D5). It waits `TIME_LIMIT + 1` seconds each time, so it takes about 12 s.
+
+### D41. The queue records its changes in a list; `main` collects them with `drain_changes()`. (Decided, 2026-12-10)
+`pub enum Change { Add(u64, String), Take(u64), Confirm(u64), Retry(u64), Dead(u64) }` in `queue.rs`, one variant per log line of D18.
+`Queue` gets a private `changes: Vec<Change>`; `add`, `take`, `confirm` and `expire` push to it when something really happened, and `pub fn drain_changes(&mut self) -> Vec<Change>` hands the list over and leaves it empty (`std::mem::take`).
+- A failed `confirm`, a `take` on an empty queue and an `expire` that finds nothing push nothing: no change, no line.
+- `expire` pushes `Retry(id)` or `Dead(id)` for each job, in the order it handled them. `HashMap` order is random (D31's known gap), but the log records the order that really happened, and replay follows the log (D19), so the gap does not matter for restarts.
+- This is how D13 ("the queue returns its answer plus what changed") is done. Same idea, different shape: the changes are not returned from each method, they are collected on the side.
+- **Why a list and not a return value:** `expire` returns nothing (D31) and `add`/`take`/`confirm` already return their answers (D25, D27, D29). Returning `(answer, Vec<Change>)` from each would change every signature and every test. One command can also cause several changes (expire + take), and a list holds any number of them.
+- **Cost:** a caller who never drains lets the list grow. There is one caller (`handle_client`) and it drains after every command.
+- `Change` holds only `u64` and `String`, so `Job` and `Taken` stay private (D29, D30).
+- **Rejected:** `(answer, Vec<Change>)` from every method (above). Letting `Queue` write to the file itself: it would touch files, which D13 forbids.
+
+### D42. `storage.rs`: `Storage::open(path)` and `append(&[Change])`; one write per command. (Decided, 2026-12-10)
+`Storage` holds a `File` opened with `create(true).append(true)`: a missing file is created, an existing one is never emptied (D17).
+- `append` turns each `Change` into its D18 line with `to_line`, joins them all into one `String` (each ending in `\n`) and writes it with a single `write_all`. One call, so a command's lines are never written as many tiny pieces. `writeln!` straight onto a `File` can split one line into several writes, which makes a half-written line more likely when the server is killed.
+- `to_line` is private to `storage.rs`: the file format belongs to `storage` (D12). It depends on the `Change` type from `queue`, but never calls the queue.
+- `handle_client` calls `storage.append(&queue.drain_changes())?` after the command ran and **before** the reply is written (D14). `LOG_FILE = "jobs.log"` is a constant in `main.rs` (D34); `jobs.log` is in `.gitignore`.
+- `main` opens the log before accepting clients and stops with a message if it cannot (`expect`): a server that can't save must not make promises.
+- **Not done yet (step 24):** `sync_all()` (D22). Until then "saved" only means "handed to the operating system".
+- **Open for step 24:** if `append` fails in `handle_client`, `?` ends that client with no reply, but the queue in memory already changed and the log did not. Decide whether that should stop the server.
+- **Step 25:** `scripts/try.sh` starts its server in the repo folder, so once startup replays `jobs.log` the script needs an empty log (e.g. run the server from a temp folder).
+- Tests use `storage::temp_log(name)`: a fresh file in the system temp folder, one name per test, because tests run in parallel.
 
 ## Open questions
 

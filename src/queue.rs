@@ -14,11 +14,22 @@ struct Taken {
     deadline: Instant,
 }
 
+// One thing that happened to the queue. `storage` turns each one into a line of jobs.log (D18).
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    Add(u64, String),
+    Take(u64),
+    Confirm(u64),
+    Retry(u64),
+    Dead(u64),
+}
+
 pub struct Queue {
     next_id: u64,
     waiting: VecDeque<Job>,
     taken: HashMap<u64, Taken>,
     dead: Vec<Job>,
+    changes: Vec<Change>, // changes nobody has collected yet
 }
 
 impl Queue {
@@ -28,10 +39,19 @@ impl Queue {
             waiting: VecDeque::new(),
             taken: HashMap::new(),
             dead: Vec::new(),
+            changes: Vec::new(),
         }
     }
 
+    // Hands over every change since the last call and leaves the list empty.
+    pub fn drain_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
     pub fn add(&mut self, payload: String) -> u64 {
+        // the job below takes the payload, so the change gets its own copy
+        self.changes.push(Change::Add(self.next_id, payload.clone()));
+
         let new_job = Job {
             id: self.next_id,
             payload: payload,
@@ -57,6 +77,7 @@ impl Queue {
             deadline: now + TIME_LIMIT,
         };
         self.taken.insert(id, taken);
+        self.changes.push(Change::Take(id));
 
         Some((id, payload))
     }
@@ -64,8 +85,11 @@ impl Queue {
     pub fn confirm(&mut self, job_id: u64) -> bool {
         // remove() returns Option<Taken>, so we need to unpack what's inside
         match self.taken.remove(&job_id) {
-            Some(_) => true,
-            None => false,
+            Some(_) => {
+                self.changes.push(Change::Confirm(job_id));
+                true
+            }
+            None => false, // nothing happened, so nothing to record
         }
     }
 
@@ -83,8 +107,10 @@ impl Queue {
             let job = t.job;
             if job.tries >= 3 {
                 self.dead.push(job);
+                self.changes.push(Change::Dead(id));
             } else {
                 self.waiting.push_back(job);
+                self.changes.push(Change::Retry(id));
             }
         }
     }
@@ -199,21 +225,17 @@ mod tests {
         assert!(!queue.confirm(id));
     }
 
-    // Fake time: take one `now` and build every other moment from it with
-    // `now + Duration`. The tests never sleep, so they run instantly.
-
     #[test]
     fn check_expires_at_the_limit() {
-        let mut queue = Queue::new();
+        let mut q = Queue::new();
         let now = Instant::now();
 
-        queue.add(String::from("slow job"));
-        queue.take(now); // deadline is now + TIME_LIMIT
+        q.add(String::from("Some job"));
+        q.take(now);
+        q.expire(now + TIME_LIMIT);
 
-        queue.expire(now + TIME_LIMIT); // exactly at the deadline (>=)
-
-        assert!(queue.taken.is_empty());
-        assert_eq!(queue.waiting.len(), 1);
+        assert!(q.taken.is_empty());
+        assert_eq!(q.waiting.len(), 1);
     }
 
     #[test]
@@ -224,7 +246,7 @@ mod tests {
         let id = queue.add(String::from("slow job"));
         queue.take(now);
 
-        // one millisecond too early
+        // one millisecond early
         queue.expire(now + TIME_LIMIT - Duration::from_millis(1));
 
         assert!(queue.taken.contains_key(&id));
@@ -238,7 +260,7 @@ mod tests {
 
         queue.add(String::from("doomed job"));
 
-        // take + expire three times: tries goes 1, 2, 3
+        // take + expire three times
         for _ in 0..3 {
             queue.take(now);
             queue.expire(now + TIME_LIMIT);
@@ -258,11 +280,78 @@ mod tests {
         queue.add(String::from("first")); // id 1
         queue.add(String::from("second")); // id 2
 
-        queue.take(now); // job 1 is taken, job 2 still waits
-        queue.expire(now + TIME_LIMIT); // job 1 comes back
+        queue.take(now);
+        queue.expire(now + TIME_LIMIT);
 
         // job 2 is now in front, job 1 is behind it
         assert_eq!(queue.waiting[0].id, 2);
         assert_eq!(queue.waiting[1].id, 1);
+    }
+
+    #[test]
+    fn check_changes_are_recorded_in_order() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.add(String::from("resize cat.png"));
+        queue.take(now);
+        queue.confirm(1);
+
+        assert_eq!(
+            queue.drain_changes(),
+            vec![
+                Change::Add(1, String::from("resize cat.png")),
+                Change::Take(1),
+                Change::Confirm(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_drain_changes_empties_the_list() {
+        let mut queue = Queue::new();
+
+        queue.add(String::from("job"));
+
+        assert_eq!(queue.drain_changes().len(), 1);
+        assert!(queue.drain_changes().is_empty());
+    }
+
+    #[test]
+    fn check_nothing_recorded_when_nothing_happened() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.take(now); // empty queue
+        queue.confirm(999); // unknown id
+        queue.expire(now); // nothing taken
+
+        assert!(queue.drain_changes().is_empty());
+    }
+
+    #[test]
+    fn check_expire_records_retry_then_dead() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.add(String::from("doomed job"));
+        queue.drain_changes(); // forget the add
+
+        for _ in 0..3 {
+            queue.take(now);
+            queue.expire(now + TIME_LIMIT);
+        }
+
+        assert_eq!(
+            queue.drain_changes(),
+            vec![
+                Change::Take(1),
+                Change::Retry(1),
+                Change::Take(1),
+                Change::Retry(1),
+                Change::Take(1),
+                Change::Dead(1),
+            ]
+        );
     }
 }
