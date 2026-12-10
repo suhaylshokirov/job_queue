@@ -321,6 +321,19 @@ Unit tests (D36, D39) cover the pieces; the script talks to the real binary over
 - **Other options rejected:** (1) end only that client with `?` (the old behaviour): memory and log stay different. (2) Reply with an error and undo the change in memory: needs an "undo" for every change, a lot of code for a disk that is already failing.
 - **Not covered by a test:** `process::exit` cannot run inside a test. The part that can fail, `append` returning `Err` on a failed write, is tested with a file opened read-only. Real durability after `sync_all` cannot be tested without pulling the plug.
 
+### D44. Startup replays `jobs.log`: `storage::load` reads it, `Queue::replay` applies it. (Decided, 2026-12-10)
+Startup order in `main`: `restore(LOG_FILE, now)` (load + replay) → open the log for appending → bind the port. Any failure before the port is bound stops the server with a message and exit code 1.
+- **`storage::load(path) -> io::Result<Vec<Change>>`:** reads the whole file and turns each line into a `Change` with `parse_line`, the reverse of `to_line`. The file format stays inside `storage.rs` (D12, D42). A missing file means "first run": an empty list. A line that does not parse is an `InvalidData` error naming the line number.
+- **`Queue::replay(changes, now) -> Result<Queue, String>`:** starts from `Queue::new()` and calls a private `apply` for each change. `apply` *does* what the line says and never re-decides it (D19): `Take(id)` finds the job by ID in `waiting` (it does not assume it is at the front), `Retry` puts it at the back, `Dead` moves it to `dead`.
+- **`apply` records nothing in `changes`.** These changes are already in the file; recording them would make `handle_client` append them a second time after the first command. A test checks this.
+- **`next_id`** is `max(next_id, id + 1)` on every `Add` (D23). A job that was confirmed long ago still has its `add` line, so its ID is never handed out again (D6).
+- **Taken jobs** get `now + TIME_LIMIT` with `now` = the startup time (D20); `tries` is rebuilt by counting `Take` lines, because `apply` adds 1 on each.
+- **A change that makes no sense** (`take 5` when job 5 is not waiting, `confirm` of a job that is not taken) makes `replay` return `Err("line N: ...")`: the file is damaged and the server refuses to start (D21). One change per line, so the change number is the line number.
+- **Why `replay` is on `Queue` and not a loop in `main`:** `Job` and `Taken` stay private (D29, D30), so only `queue.rs` can build them; and replay can be tested without a file.
+- **Why load everything into a `Vec` first:** the log is small and it makes `load` and `replay` testable on their own. A huge log would want a line-by-line read; not needed here.
+- **Not done yet (step 26):** `load` uses `lines()`, which cannot tell a half-written last line from a complete one, so `add 3 build rep` with no newline would be replayed as if it were whole. Step 26 makes `load` check for the final newline and cut the half line off the file (D21).
+- `scripts/try.sh` now starts its server in a fresh temp folder, so replay finds an empty log and the script never touches a real `jobs.log` (D42's note).
+
 ## Open questions
 
 None right now.

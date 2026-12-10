@@ -70,10 +70,23 @@ fn handle_client(stream: TcpStream, queue: &mut Queue, storage: &mut Storage) ->
     }
 }
 
+// Reads the log and replays it into a queue (D19, D20, D23).
+fn restore(path: &str, now: Instant) -> Result<Queue, String> {
+    let changes = storage::load(path).map_err(|e| e.to_string())?;
+    Queue::replay(changes, now)
+}
+
 fn main() {
-    let listener = TcpListener::bind(ADDRESS).expect("could not bind the server address");
-    let mut queue = Queue::new();
+    // Rebuild the queue from the log before anyone can connect (D17).
+    let mut queue = match restore(LOG_FILE, Instant::now()) {
+        Ok(queue) => queue,
+        Err(reason) => {
+            eprintln!("cannot read {LOG_FILE}: {reason}; not starting");
+            std::process::exit(1);
+        }
+    };
     let mut storage = Storage::open(LOG_FILE).expect("could not open jobs.log");
+    let listener = TcpListener::bind(ADDRESS).expect("could not bind the server address");
 
     for stream in listener.incoming() {
         match stream {
@@ -219,5 +232,43 @@ mod tests {
             execute(Command::Confirm(1), &mut queue, now),
             Reply::Error(String::from("that job is not taken"))
         );
+    }
+
+    #[test]
+    fn check_restore_rebuilds_the_queue_from_the_log() {
+        let path = storage::temp_log("restore");
+        std::fs::write(&path, "add 1 first\nadd 2 second\ntake 1\nconfirm 1\nadd 3 third\n").unwrap();
+
+        let mut queue = restore(&path, Instant::now()).unwrap();
+
+        // job 1 is done; 2 and 3 are still waiting, in order; the next ID is 4
+        let now = Instant::now();
+        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(2, String::from("second")));
+        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(3, String::from("third")));
+        assert_eq!(execute(Command::Add(String::from("new")), &mut queue, now), Reply::Added(4));
+    }
+
+    #[test]
+    fn check_restore_does_not_write_the_replayed_changes_again() {
+        let path = storage::temp_log("restore_no_rewrite");
+        std::fs::write(&path, "add 1 job\ntake 1\n").unwrap();
+        let mut queue = restore(&path, Instant::now()).unwrap();
+        let mut storage = Storage::open(&path).unwrap();
+
+        talk("add another\n", &mut queue, &mut storage);
+
+        // only the new line was added; the old lines are not doubled
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "add 1 job\ntake 1\nadd 2 another\n"
+        );
+    }
+
+    #[test]
+    fn check_restore_refuses_a_damaged_log() {
+        let path = storage::temp_log("restore_damaged");
+        std::fs::write(&path, "add 1 job\nconfirm 1\n").unwrap(); // job 1 was never taken
+
+        assert!(restore(&path, Instant::now()).is_err());
     }
 }

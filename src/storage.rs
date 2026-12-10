@@ -1,5 +1,5 @@
 use crate::queue::Change;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 
 // The file format of jobs.log (D18). One line per change.
@@ -11,6 +11,56 @@ fn to_line(change: &Change) -> String {
         Change::Retry(id) => format!("retry {}", id),
         Change::Dead(id) => format!("dead {}", id),
     }
+}
+
+// The reverse of to_line: one line of jobs.log back into a Change.
+fn parse_line(line: &str) -> Result<Change, String> {
+    let (word, rest) = line
+        .split_once(' ')
+        .ok_or(format!("'{}' has no job ID", line))?;
+
+    match word {
+        // the payload is everything after the second space (D18), so it may hold spaces
+        "add" => {
+            let (id, payload) = rest
+                .split_once(' ')
+                .ok_or(format!("'{}' has no payload", line))?;
+            Ok(Change::Add(parse_id(id)?, String::from(payload)))
+        }
+        "take" => Ok(Change::Take(parse_id(rest)?)),
+        "confirm" => Ok(Change::Confirm(parse_id(rest)?)),
+        "retry" => Ok(Change::Retry(parse_id(rest)?)),
+        "dead" => Ok(Change::Dead(parse_id(rest)?)),
+        _ => Err(format!("unknown word '{}'", word)),
+    }
+}
+
+fn parse_id(text: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| format!("'{}' is not a job ID", text))
+}
+
+// Reads jobs.log back into the changes it holds, in order (D17). A missing file is a
+// server that never ran here before: no changes.
+// A line that makes no sense is an error, not something to skip (D21).
+pub fn load(path: &str) -> io::Result<Vec<Change>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+
+    let mut changes = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let change = parse_line(line).map_err(|reason| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("line {}: {}", index + 1, reason),
+            )
+        })?;
+        changes.push(change);
+    }
+
+    Ok(changes)
 }
 
 pub struct Storage {
@@ -60,7 +110,6 @@ pub fn temp_log(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn check_every_change_has_its_line() {
@@ -116,5 +165,78 @@ mod tests {
         let mut storage = Storage { file };
 
         assert!(storage.append(&[Change::Take(1)]).is_err());
+    }
+
+    #[test]
+    fn check_every_line_parses_back_into_its_change() {
+        let changes = [
+            Change::Add(1, String::from("send email to bob")),
+            Change::Take(2),
+            Change::Confirm(2),
+            Change::Retry(3),
+            Change::Dead(3),
+        ];
+
+        for change in changes {
+            assert_eq!(parse_line(&to_line(&change)), Ok(change));
+        }
+    }
+
+    #[test]
+    fn check_parse_keeps_spaces_in_the_payload() {
+        assert_eq!(
+            parse_line("add 7 a  b c "),
+            Ok(Change::Add(7, String::from("a  b c ")))
+        );
+    }
+
+    #[test]
+    fn check_parse_refuses_bad_lines() {
+        for line in [
+            "",
+            "take",           // no ID
+            "take x",         // ID is not a number
+            "take -1",
+            "take 1 2",       // too much
+            "add 1",          // no payload
+            "add x job",
+            "frobnicate 1",   // unknown word
+            "ADD 1 job",      // words are lowercase
+        ] {
+            assert!(parse_line(line).is_err(), "should refuse: '{}'", line);
+        }
+    }
+
+    #[test]
+    fn check_load_reads_back_what_append_wrote() {
+        let path = temp_log("load_round_trip");
+        let changes = vec![
+            Change::Add(1, String::from("resize cat.png")),
+            Change::Take(1),
+            Change::Retry(1),
+            Change::Take(1),
+            Change::Confirm(1),
+        ];
+        Storage::open(&path).unwrap().append(&changes).unwrap();
+
+        assert_eq!(load(&path).unwrap(), changes);
+    }
+
+    #[test]
+    fn check_load_of_a_missing_file_is_no_changes() {
+        let path = temp_log("load_missing"); // temp_log deletes the file
+
+        assert_eq!(load(&path).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn check_load_names_the_bad_line() {
+        let path = temp_log("load_bad_line");
+        fs::write(&path, "add 1 job\nbogus 1\ntake 1\n").unwrap();
+
+        let error = load(&path).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().starts_with("line 2:"), "got: {error}");
     }
 }

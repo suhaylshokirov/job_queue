@@ -7,9 +7,13 @@ PORT=4747
 TIME_LIMIT=3   # seconds, same as TIME_LIMIT in src/queue.rs
 
 cargo build --quiet || exit 1
-./target/debug/job_queue &
+SERVER=$(pwd)/target/debug/job_queue
+# The server replays jobs.log from the folder it starts in, so start it in an empty one:
+# the script must begin with an empty queue, and must not touch a real jobs.log.
+WORKDIR=$(mktemp -d)
+(cd "$WORKDIR" && exec "$SERVER") &
 SERVER_PID=$!
-trap 'kill $SERVER_PID 2>/dev/null' EXIT   # stop the server we started, whatever happens
+trap 'kill $SERVER_PID 2>/dev/null; rm -rf "$WORKDIR"' EXIT   # stop the server we started, whatever happens
 sleep 0.5
 
 passed=0
