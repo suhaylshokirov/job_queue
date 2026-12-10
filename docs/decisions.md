@@ -263,6 +263,12 @@ Error reasons are owned `String`s: `Reply::Error(String)` and `parse` returns `R
 - Bonus: a reason can now be built at runtime, e.g. `format!("unknown command {}", word)`.
 - Tests compare with `Err(String::from("..."))`.
 
+### D36. `execute(command, queue, now)` is a separate function from `handle_client`. (Decided, 2026-12-10)
+`main.rs` has `execute`, which runs one `Command` on the `Queue` and returns a `Reply`. `handle_client` only reads lines, calls `parse` and `execute`, and writes the reply.
+- `execute` gets `now` from its caller, like `Queue` does (D7), so it is tested without a socket or a real clock.
+- A failed `confirm` replies `Reply::Error("that job is not taken")`; `take` on an empty queue replies `Reply::Empty`.
+- A bad line becomes `Reply::Error(reason)` and the connection stays open (D33); only `?` on socket I/O ends the client (D16).
+
 ## Open questions
 
 None right now.
