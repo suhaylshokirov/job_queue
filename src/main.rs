@@ -9,9 +9,11 @@ use std::time::Instant;
 
 const ADDRESS: &str = "127.0.0.1:4747";
 
-// Runs one command on the queue and says what happened.
-// `now` comes from the caller, like in `Queue` (D7), so this can be tested without a socket.
+
 fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
+    // Move expired jobs back first, so every command sees an up-to-date queue (D4).
+    queue.expire(now);
+
     match command {
         Command::Add(payload) => Reply::Added(queue.add(payload)),
         Command::Take => match queue.take(now) {
@@ -45,7 +47,6 @@ fn handle_client(stream: TcpStream, queue: &mut Queue) -> io::Result<()> {
         writeln!(writer, "{}", reply.to_line())?;
     }
 
-    // The loop ends when the client closes the connection (end of file).
     Ok(())
 }
 
@@ -55,19 +56,20 @@ fn main() {
 
     for stream in listener.incoming() {
         match stream {
-            Ok(stream) => {
-                if let Err(e) = handle_client(stream, &mut queue) {
-                    eprintln!("client error: {e}");
-                }
-            }
+            Ok(stream) => match handle_client(stream, &mut queue) {
+                Ok(()) => {}
+                Err(e) => eprintln!("client error: {e}"),
+            },
             Err(e) => eprintln!("accept failed: {e}"),
         }
     }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn check_execute_add_then_take() {
@@ -89,6 +91,38 @@ mod tests {
         let mut queue = Queue::new();
 
         assert_eq!(execute(Command::Take, &mut queue, Instant::now()), Reply::Empty);
+    }
+
+    #[test]
+    fn check_execute_expires_before_running_the_command() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60); // far past the time limit
+
+        execute(Command::Add(String::from("slow job")), &mut queue, now);
+        execute(Command::Take, &mut queue, now);
+
+        // job 1 is taken but nobody confirmed it; a minute later it is back in waiting
+        assert_eq!(
+            execute(Command::Take, &mut queue, later),
+            Reply::Job(1, String::from("slow job"))
+        );
+    }
+
+    #[test]
+    fn check_execute_confirm_after_expiry_fails() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+
+        execute(Command::Add(String::from("slow job")), &mut queue, now);
+        execute(Command::Take, &mut queue, now);
+
+        // too late: the job already went back to waiting
+        assert_eq!(
+            execute(Command::Confirm(1), &mut queue, later),
+            Reply::Error(String::from("that job is not taken"))
+        );
     }
 
     #[test]

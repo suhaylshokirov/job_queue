@@ -272,6 +272,12 @@ Error reasons are owned `String`s: `Reply::Error(String)` and `parse` returns `R
 ### D37. `take` on an empty queue replies `empty`. (Decided, 2026-12-10)
 The reply text was `empty, invalid command!`, which sounded like an error. Found while testing by hand with `nc`. An empty queue is a normal answer, not a mistake by the client, so the reply is just `empty` (changes D33). Errors still start with `error`.
 
+### D38. `execute` calls `expire(now)` before running each command. (Decided, 2026-12-10)
+The first line of `execute` is `queue.expire(now)`, so it runs once per command, for all three commands (D4).
+- It lives in `execute`, not `handle_client`, because `execute` already receives `now` (D36): the expiry check and the command use the same moment, and it is tested with fake time, no socket needed.
+- Effect on `confirm`: a job that expired before the `confirm` arrives is already back in `waiting`, so the confirm gets `error that job is not taken`. Late is too late.
+- Effect on `take`: an expired job can be handed out again by the very `take` that noticed it, since `expire` runs first.
+
 ## Open questions
 
 None right now.

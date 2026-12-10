@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 3, step 20: call `expire(Instant::now())` at the start of each command (D4).
+**Now:** Part 3, step 21: a broken connection ends only that client, never the server; no `unwrap()` on socket I/O (D16).
 
 ---
 
@@ -40,7 +40,7 @@ The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D3
 - [x] 17. `protocol.rs`: turn a line of text into a command (and a reply into text)
 - [x] 18. Tests for parsing, including bad input
 - [x] 19. `main.rs`: listen, accept one client at a time (D15), read lines, call the queue, write the reply
-- [ ] 20. Call `expire(Instant::now())` at the start of each command (D4)
+- [x] 20. Call `expire(Instant::now())` at the start of each command (D4)
 - [ ] 21. A broken connection ends only that client, never the server; no `unwrap()` on socket I/O (D16)
 - [ ] 22. Try it by hand with `nc` (and write our own test script)
 
