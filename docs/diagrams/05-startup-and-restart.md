@@ -3,26 +3,53 @@
 The brief: *write every change to a file; when the server is killed and restarted, nothing
 is lost.* "Killed" means the process dies instantly (`kill -9`, a crash, a power cut) with
 no chance to save on the way out. So every change is saved **as it happens**, and startup
-rebuilds the queue from those saved changes.
+rebuilds the queue from what was saved.
 
-## The file: `jobs.log`
+(Until Part 5 this was one append-only `jobs.log`. It was replaced by a folder per state:
+D47 to D51.)
 
-An append-only file: one line per change, in the order the changes happened. Lines are
-only ever added at the end; nothing is edited or deleted.
+## The folders: `logs/queue/`
 
-| Line | Written when | Replaying it does |
+```
+logs/queue/
+  waiting/   3.job  5.job     ← in line, waiting for a worker
+  taken/     2.job            ← a worker has it; deadline running
+  done/      1.job            ← confirmed; kept forever, for now
+  dead/      4.job            ← ran out of tries
+```
+
+Each job is **one plain-text file**, `<id>.job`, in the folder for its state. One
+`key=value` per line (D48):
+
+```
+id=2
+payload=send email to bob
+tries=1
+created=1765459200
+queued=1765459200
+taken=1765459203
+confirmed=
+```
+
+Times are seconds since 1970 (`SystemTime`, D49); an empty value means "hasn't happened
+yet". `queued` is when the job last entered `waiting/`, used to put the line back in
+order after a restart.
+
+## What each change does on disk
+
+| Change | Move | Then update inside the file |
 |---|---|---|
-| `add <id> <payload>` | a job is added | new job with that ID goes to the back of waiting |
-| `take <id>` | a worker takes a job | job moves from waiting to taken, `tries += 1` |
-| `confirm <id>` | a worker confirms | job is removed from taken (deleted) |
-| `retry <id>` | a taken job ran out of time, tries < 3 | job moves from taken to the back of waiting |
-| `dead <id>` | a taken job ran out of time on its 3rd try | job moves from taken to dead |
+| `Add(id, payload)` | (new file in `waiting/`) | everything; `created = queued = now` |
+| `Take(id)` | `waiting/` → `taken/` | `tries += 1`, `taken = now` |
+| `Retry(id)` | `taken/` → `waiting/` | `queued = now` |
+| `Dead(id)` | `taken/` → `dead/` | nothing |
+| `Confirm(id)` | `taken/` → `done/` | `confirmed = now` |
 
-- The payload is everything after the second space, so it may contain spaces but no newline.
-- These lines are the file's own format, not the client command text: `storage` and
-  `protocol` stay independent (D12), so a change to the command text never breaks old log files.
-- Replaying **applies the recorded change** and never re-decides it. The file says `retry 7`,
-  so job 7 goes back to waiting, whatever the clock says now.
+**Move first, then update; the folder is the truth (D50).**
+- A move is one `fs::rename`: all-or-nothing, so a job is always in exactly one folder.
+- An update never edits the file in place. It writes the new text to `<id>.tmp`, syncs it,
+  and renames it over `<id>.job`. A `.job` file is never half-written.
+- After a rename, the folder is synced too, so a power cut can't undo the rename.
 
 ## Startup
 
@@ -31,28 +58,27 @@ only ever added at the end; nothing is edited or deleted.
                     │
                     ▼
      ┌─────────────────────────────┐
-     │ open jobs.log               │
-     │ (create it if missing)      │
+     │ create the four folders     │
+     │ (if they are missing)       │
      └──────────────┬──────────────┘
                     │
                     ▼
      ┌─────────────────────────────┐
-     │ read the next line          │ ◄────────────────┐
-     └──────────────┬──────────────┘                  │
-                    │                                 │
-                    ▼                                 │
-          ends with a newline? ─── yes ───► apply it to the queue
-                    │                       (now = startup time)
-                    │ no, or end of file
+     │ read every *.job file       │──── broken file, wrong id,
+     └──────────────┬──────────────┘     same job in two folders?
+                    │                    ──► refuse to start,
+                    │                        touch nothing
                     ▼
      ┌─────────────────────────────┐
-     │ if the last line is         │
-     │ half-written, cut it off    │
+     │ delete leftover *.tmp files │
      └──────────────┬──────────────┘
                     │
                     ▼
      ┌─────────────────────────────┐
-     │ next_id = highest ID + 1    │
+     │ waiting: sort by (queued,id)│
+     │ taken: fresh deadline       │
+     │ next_id = highest id + 1    │
+     │ (done/ counts too)          │
      └──────────────┬──────────────┘
                     │
                     ▼
@@ -62,38 +88,15 @@ only ever added at the end; nothing is edited or deleted.
      └─────────────────────────────┘
 ```
 
-- **Replay happens before listening.** No client can connect to a half-rebuilt queue.
-- **A complete line that doesn't make sense** (unknown word, unknown ID) means the file is
-  damaged. The server stops with an error instead of guessing.
-- **Cutting off a half-written line matters.** If it stayed, the next change would be appended
-  straight onto it, gluing two lines into one broken line.
-- **Taken jobs get a fresh deadline.** Replaying `take 7` passes the startup time as `now`, so job 7
-  stays taken with a full time limit from the restart. Its old deadline was an `Instant`, which
-  means nothing after a restart. A worker that's still busy with job 7 gets the chance to confirm it.
-
-## Replaying an example file
-
-The server was killed while writing the last line. Each row is the state after that line is replayed:
-
-| Line in `jobs.log` | waiting | taken | dead | next_id |
-|---|---|---|---|---|
-| (empty queue) | | | | 1 |
-| `add 1 resize cat.png` | 1 | | | 2 |
-| `add 2 send-email bob` | 1, 2 | | | 3 |
-| `take 1` | 2 | 1 (try 1) | | 3 |
-| `confirm 1` | 2 | | | 3 |
-| `take 2` | | 2 (try 1) | | 3 |
-| `retry 2` | 2 | | | 3 |
-| `add 3 build rep` *(no newline: half-written)* | cut off, not replayed | | | 3 |
-
-After startup: job 2 is waiting with 1 try used, and the next job added gets ID 3.
-Job 3 is gone, but nothing that was promised is lost: the server was killed before saving
-it, so the client never got a reply for it.
+- **Reading happens before listening.** No client can connect to a half-rebuilt queue.
+- **Taken jobs get a fresh deadline (D20).** The old deadline was an `Instant`, which means
+  nothing after a restart. A worker that's still busy with the job gets the chance to confirm it.
+- **`.tmp` files are deleted only after everything else read cleanly.** If startup refuses,
+  a person sees the folders exactly as the crash left them.
 
 ## Where a kill can land
 
-Each command goes through the six steps from [diagram 4](04-one-command.md). What a kill
-does depends on where it lands:
+Each command goes through the six steps from [diagram 4](04-one-command.md):
 
 ```
   read ──► parse ──► expire ──► run ──► save ──► reply
@@ -104,25 +107,15 @@ does depends on where it lands:
 | Killed at | On disk? | Client got a reply? | After restart |
 |---|---|---|---|
 | **A**: anywhere before the save | no | no | The change never happened. The client sees a dropped connection and can send the command again |
-| during the save | half a line | no | The half line is cut off at startup, so this is the same as A |
+| while writing a `.tmp` | a broken `.tmp` | no | Deleted at startup, so this is the same as A |
+| between a move and its update | moved, fields one step behind | no | The job is in the right folder; e.g. `tries` is one lower, so it may get one extra try |
 | **B**: after the save, before the reply | yes | no | The change is there. If the client sends *add* again, the job exists twice: at-least-once (D2) |
 | after the reply | yes | yes | Nothing to worry about |
 
 There is no point where a client got a reply and the change was lost. That's what
 "save before reply" (D14) buys.
 
-## Making "saved" really mean saved
-
-Writing to a file usually puts the bytes in the operating system's memory first; it writes
-them to the disk a little later. A power cut in between loses them. So after writing a
-command's lines, `storage` calls `sync_all()` on the file, which waits until the bytes are
-really on the disk, and only then does `main` reply.
-
-One command can produce several lines (an expired job plus the take). Write them all,
-then sync once.
-
 ## Not handled (on purpose)
 
-- **The file only grows.** Every job ever added stays in it. Shrinking it (rewriting the file
-  with only the current state) is an optional extra.
-- **A damaged disk** or someone editing the file by hand: the server refuses to start, as above.
+- **`done/` only grows.** Every finished job stays there. Cleaning it up is for later.
+- **A damaged disk** or someone editing the files by hand: the server refuses to start, as above.

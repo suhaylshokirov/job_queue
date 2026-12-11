@@ -28,14 +28,14 @@ others. `protocol`, `queue` and `storage` never call each other.
 │          ▼                  ▼                  ▼          │
 │   ┌─────────────┐    ┌─────────────┐    ┌─────────────┐   │
 │   │ protocol.rs │    │  queue.rs   │    │ storage.rs  │   │
-│   │  parse and  │    │  waiting,   │    │ append and  │   │
-│   │ format text │    │ taken, dead │    │   replay    │   │
+│   │  parse and  │    │  waiting,   │    │ move job    │   │
+│   │ format text │    │ taken, dead │    │ load files  │   │
 │   └─────────────┘    └─────────────┘    └──────┬──────┘   │
 │                                                │          │
 └────────────────────────────────────────────────┼──────────┘
                                                  ▼
                                           ┌─────────────┐
-                                          │  jobs.log   │
+                                          │ logs/queue/ │
                                           │   (disk)    │
                                           └─────────────┘
 ```
@@ -44,10 +44,10 @@ others. `protocol`, `queue` and `storage` never call each other.
 
 | Part | Does | Never |
 |---|---|---|
-| `main.rs` | Opens the log, rebuilds the queue, listens on the TCP port, handles one connection at a time, and for each line: parse → run → save → reply | Contains queue rules or text formats |
+| `main.rs` | Opens the queue folder, rebuilds the queue, listens on the TCP port, handles one connection at a time, and for each line: parse → run → save → reply | Contains queue rules or text formats |
 | `protocol.rs` | Turns a text line into a `Command` (add with payload, take, confirm with ID) or an error; turns a `Reply` into a text line | Touches the queue, the network or files |
 | `queue.rs` | The three trays from [diagram 2](02-data-in-memory.md): add, take, confirm, and moving expired jobs. Reports **what changed** | Touches the network, files, or reads the clock itself |
-| `storage.rs` | Appends one line to `jobs.log` per change; at startup, reads the file back so `main` can rebuild the queue | Knows about clients or commands |
+| `storage.rs` | Moves a job's `.job` file between `waiting/`, `taken/`, `done/` and `dead/` for each change; at startup, reads the folders back so `main` can rebuild the queue | Knows about clients or commands |
 
 The queue gets the current time passed in (`now`) instead of reading the clock. That lets your
 tests say "pretend 31 seconds passed" instead of actually waiting 31 seconds.
@@ -68,14 +68,14 @@ not be sent until the change would survive a crash.
 
 ## Startup
 
-1. `storage` reads `jobs.log` from the start, line by line.
-2. `main` applies each line to an empty `queue`, ending in the same state as before the shutdown.
+1. `storage` reads every `.job` file in `logs/queue/` and deletes leftover `.tmp` files.
+2. `main` hands the jobs to `Queue::restore`, ending in the same state as before the shutdown.
 3. Only then does `main` start listening on the TCP port.
 
 [Diagram 5](05-startup-and-restart.md) covers this in detail.
 
 ## Two different "logs"
 
-- **`jobs.log`**: the storage file. Machine-readable, one line per change, used to rebuild the queue.
+- **`logs/queue/`**: the storage folders. One `key=value` file per job, used to rebuild the queue.
 - **Terminal messages** (`eprintln!`): for a human watching the server, e.g. "job 7 timed out, try 2 of 3".
   Nothing reads them back.

@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 5, step 33: `restart.sh` and the docs. Design: [folder storage](superpowers/specs/2026-12-11-folder-storage-design.md).
+**Now:** Parts 1 to 5 are done. Next: brainstorm several named queues (one thread, a `HashMap` of queues), then threads for several clients, then the backend + worker demo.
 
 ---
 
@@ -62,7 +62,7 @@ Plan: [folder storage plan](superpowers/plans/2026-12-11-folder-storage.md). Lay
 - [x] 30. `Storage::open` makes the four folders; `append` turns each `Change` into a move + update (D47, D50)
 - [x] 31. `load` reads the folders back: deletes `.tmp` files, refuses broken files, sorts waiting, finds `next_id` (D51)
 - [x] 32. `Queue::restore` replaces `replay`; startup uses the folders; `jobs.log` code is deleted (D51)
-- [ ] 33. `restart.sh` checks the folders after `kill -9`; diagram 05 and decisions updated
+- [x] 33. `restart.sh` checks the folders after `kill -9`; diagram 05 and decisions updated
 
 ## Optional extras
 

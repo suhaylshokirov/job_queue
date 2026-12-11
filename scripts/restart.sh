@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end restart check: kills the real server with `kill -9` (no chance to save on the
-# way out) and starts it again in the same folder, then checks that nothing was lost (D17, D19).
+# way out) and starts it again in the same folder, then checks that nothing was lost (D50, D51).
 # Run from the project root:  ./scripts/restart.sh      (takes about 3 seconds)
 
 HOST=127.0.0.1
@@ -8,8 +8,8 @@ PORT=4747
 
 cargo build --quiet || exit 1
 SERVER=$(pwd)/target/debug/job_queue
-# The server keeps jobs.log in the folder it starts in: use a fresh folder so this script
-# begins with an empty queue and never touches a real jobs.log.
+# The server keeps logs/queue/ in the folder it starts in: use a fresh folder so this script
+# begins with an empty queue and never touches a real one.
 WORKDIR=$(mktemp -d)
 SERVER_PID=""
 trap '[ -n "$SERVER_PID" ] && kill $SERVER_PID 2>/dev/null; rm -rf "$WORKDIR"' EXIT
@@ -60,8 +60,8 @@ check_true() {
     fi
 }
 
-log_has_no_half_line() { ! grep -q 'half' "$WORKDIR/jobs.log"; }
-log_ends_with_newline() { [ -z "$(tail -c 1 "$WORKDIR/jobs.log")" ]; }
+QUEUE=$WORKDIR/logs/queue
+done_job_has_a_confirmed_time() { grep -qE '^confirmed=[0-9]+$' "$QUEUE/done/1.job"; }
 
 echo "before the kill"
 start_server
@@ -72,6 +72,10 @@ check "take" "job 1 resize cat.png"
 check "confirm 1" "confirmed!"
 check "take" "job 2 send email to bob"      # taken, never confirmed
 kill_server
+check_true "job 1 is in done/" [ -f "$QUEUE/done/1.job" ]
+check_true "with the time it was confirmed" done_job_has_a_confirmed_time
+check_true "job 2 is in taken/" [ -f "$QUEUE/taken/2.job" ]
+check_true "job 3 is in waiting/" [ -f "$QUEUE/waiting/3.job" ]
 
 echo "after the first kill -9"
 start_server
@@ -81,17 +85,16 @@ check "confirm 2" "confirmed!"              # still taken after the restart, wit
 check "add write tests" "ok 4"              # IDs keep going up: 1 is not handed out again
 kill_server
 
-echo "a kill in the middle of writing a line"
-printf 'add 9 half-written' >> "$WORKDIR/jobs.log"   # what a kill during a write leaves behind
+echo "a kill in the middle of writing a file"
+printf 'id=9\npay' > "$QUEUE/waiting/9.tmp"   # what a kill during a write leaves behind
 start_server
 check "take" "job 4 write tests"            # job 9 never existed: its client got no reply
 check "add after the cut" "ok 5"            # the next ID is not 10
-check_true "the half line is gone from jobs.log" log_has_no_half_line
-check_true "jobs.log still ends with a newline" log_ends_with_newline
+check_true "the leftover 9.tmp is gone" [ ! -e "$QUEUE/waiting/9.tmp" ]
 kill_server
 
-echo "a damaged log is refused"
-printf 'bogus line\nadd 6 whatever\n' >> "$WORKDIR/jobs.log"
+echo "a damaged job file is refused"
+printf 'bogus\n' > "$QUEUE/waiting/6.job"
 (cd "$WORKDIR" && "$SERVER" 2>"$WORKDIR/refuse.err")
 status=$?
 check_true "the server exits with code 1 instead of starting" [ "$status" -eq 1 ]

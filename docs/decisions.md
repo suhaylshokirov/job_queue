@@ -95,14 +95,14 @@ A job that client had taken stays taken and comes back through its time limit (D
 A half-sent line (no newline before the connection closed) is thrown away, never run.
 **Why:** clients crash all the time; the server must outlive them.
 
-### D17. Persistence is an append-only log, `jobs.log`, replayed on startup. (Tentative, 2026-12-07)
+### D17. Persistence is an append-only log, `jobs.log`, replayed on startup. (Tentative, 2026-12-07; superseded by D47, 2026-12-11)
 One line per change, only ever added at the end. Startup replays it into an empty queue.
 See [diagram 5](diagrams/05-startup-and-restart.md).
 **Why:** matches the brief ("write every change to a file"), and each save is one small append.
 **Rejected:** rewriting a snapshot of the whole queue on every change. Simpler to load, but every
 command would rewrite the entire file.
 
-### D18. Log lines: `add <id> <payload>`, `take <id>`, `confirm <id>`, `retry <id>`, `dead <id>`. (Tentative, 2026-12-07)
+### D18. Log lines: `add <id> <payload>`, `take <id>`, `confirm <id>`, `retry <id>`, `dead <id>`. (Tentative, 2026-12-07; superseded by D48, 2026-12-11)
 The payload is everything after the second space. This is the file's own format, separate from
 the client command text (D12).
 **Why:** each line records one change from D8's table, and nothing else is needed to rebuild the queue.
@@ -321,7 +321,7 @@ Unit tests (D36, D39) cover the pieces; the script talks to the real binary over
 - **Other options rejected:** (1) end only that client with `?` (the old behaviour): memory and log stay different. (2) Reply with an error and undo the change in memory: needs an "undo" for every change, a lot of code for a disk that is already failing.
 - **Not covered by a test:** `process::exit` cannot run inside a test. The part that can fail, `append` returning `Err` on a failed write, is tested with a file opened read-only. Real durability after `sync_all` cannot be tested without pulling the plug.
 
-### D44. Startup replays `jobs.log`: `storage::load` reads it, `Queue::replay` applies it. (Decided, 2026-12-10)
+### D44. Startup replays `jobs.log`: `storage::load` reads it, `Queue::replay` applies it. (Decided, 2026-12-10; superseded by D51, 2026-12-11)
 Startup order in `main`: `restore(LOG_FILE, now)` (load + replay) → open the log for appending → bind the port. Any failure before the port is bound stops the server with a message and exit code 1.
 - **`storage::load(path) -> io::Result<Vec<Change>>`:** reads the whole file and turns each line into a `Change` with `parse_line`, the reverse of `to_line`. The file format stays inside `storage.rs` (D12, D42). A missing file means "first run": an empty list. A line that does not parse is an `InvalidData` error naming the line number.
 - **`Queue::replay(changes, now) -> Result<Queue, String>`:** starts from `Queue::new()` and calls a private `apply` for each change. `apply` *does* what the line says and never re-decides it (D19): `Take(id)` finds the job by ID in `waiting` (it does not assume it is at the front), `Retry` puts it at the back, `Dead` moves it to `dead`.
@@ -334,7 +334,7 @@ Startup order in `main`: `restore(LOG_FILE, now)` (load + replay) → open the l
 - **Half-written last line (step 26, D21):** see D45.
 - `scripts/try.sh` now starts its server in a fresh temp folder, so replay finds an empty log and the script never touches a real `jobs.log` (D42's note).
 
-### D45. `load` cuts a half-written last line off the file; it never guesses. (Decided, 2026-12-10)
+### D45. `load` cuts a half-written last line off the file; it never guesses. (Decided, 2026-12-10; superseded by D51, 2026-12-11)
 Every complete line of `jobs.log` ends in `\n`, so a last line with no `\n` was being written when the server was killed. It was never synced and never replied to (D14, D22), so nothing is lost by dropping it (D21).
 - **`whole_lines(text)`** (private, pure) returns the text up to and including the last `\n`, or `""` if there is no `\n`. `load` parses only that part, so `lines()` can no longer mistake a half line for a whole one.
 - **`load` also truncates the file** to that length (`OpenOptions::new().write(true)`, `set_len`, `sync_all`). Without this the next `append` would be glued onto the half line and make a broken line in the middle of the file, which the next start would refuse.
@@ -343,7 +343,7 @@ Every complete line of `jobs.log` ends in `\n`, so a last line with no `\n` was 
 - **Why in `load` and not in a separate function:** `load` is the only place that reads the file at startup, and a caller who forgot a second "repair" call would get the glued-line bug back. Cost: `load` writes to disk in one case, which the doc comment says.
 - **Not covered:** a command that wrote several lines and was killed in the middle leaves its first lines in the file (they end in `\n`). They are valid changes and replay accepts them; the client never got a reply, so it will retry.
 
-### D46. Restart is tested three ways: same state, a kill at every byte, and a real `kill -9`. (Decided, 2026-12-10)
+### D46. Restart is tested three ways: same state, a kill at every byte, and a real `kill -9`. (Decided, 2026-12-10; superseded by D52, 2026-12-11)
 Step 27 checks the brief's promise, "kill it, restart it, nothing is lost", at three levels. Each one catches something the others can't.
 - **Same state (`queue.rs`):** `check_replaying_the_changes_gives_back_the_same_state` runs a scenario through the real methods (add, take, confirm, expire to a retry, expire to dead), collects every change from `drain_changes`, replays them, and compares a `snapshot` of both queues: `next_id`, and `(id, payload, tries)` for waiting (in order), taken (sorted, a `HashMap` has no order) and dead. Deadlines are left out on purpose: they are new after a restart (D20). It lives in `queue.rs` because only that file can see the private fields (D29, D30). The scenario ends with a retried job in `waiting` behind another job, so putting a retried job at the front instead of the back makes the test fail (checked by breaking `apply` on purpose).
 - **A kill at every byte (`main.rs`):** `check_restore_survives_a_kill_at_any_byte_of_the_log` writes a real log through `talk`, then for every length from 0 to the whole file writes that many bytes to a new file and requires `restore` to succeed. This is the "killed during a write" case of diagram 5, at every possible point, without needing real timing. The whole file must also give back the whole state.
@@ -380,6 +380,14 @@ Deadlines stay `Instant` (D7). Only `storage.rs` reads `SystemTime` and writes w
 1. Create the folders. 2. Delete leftover `*.tmp` files (the folder version of D45). 3. Read every `*.job` file. If a file is broken, its `id=` doesn't match its name, or one id is in two folders, refuse to start and touch nothing (D21). Other files are ignored. 4. Build the queue: waiting sorted by `(queued, id)`, taken jobs with a fresh deadline (D20), dead as-is, `next_id` = the highest id in all four folders + 1 (D6, D23).
 - `restore` takes plain `(id, payload, tries)` tuples, so `Job` and `Taken` stay private (D29, D30).
 - **Rejected:** turning the folders back into a made-up list of `Change`s so `replay` could be kept. Faking the history to bring back `tries` is harder to explain than a short function.
+
+### D52. Restart is tested three ways, now with folders: same state, a kill between any two steps, and a real `kill -9`. (Decided, 2026-12-11)
+This replaces D46: same three levels, for the folders instead of `jobs.log`.
+- **Same state (`main.rs`):** `check_restore_gives_back_the_state_after_a_restart` runs commands through `talk` into a temp folder, restores from it, and checks with `execute`: the confirmed job stays done, the taken job can still be confirmed, the waiting job is next, and IDs keep going up. `queue.rs` tests `restore` on its own (waiting order and tries kept, fresh deadline, a job with 3 tries goes dead on its next timeout, no changes recorded).
+- **A kill between any two steps (`main.rs`):** `check_restore_survives_a_kill_between_any_two_steps` builds each crash state by hand: a job moved by Take, Confirm or Retry but not updated yet, and a half-written `.tmp` from Add. Startup must succeed every time, with the job in the folder it was moved to. This replaces "a kill at every byte": with `.tmp` + rename there are no half-written `.job` files left to test.
+- **A real `kill -9` (`scripts/restart.sh`):** like D46, but it also checks the folders (`done/1.job` with a `confirmed=` time, `taken/2.job`, `waiting/3.job`), that a leftover `9.tmp` is deleted, and that a broken `.job` makes the server exit with code 1. 19 checks.
+- `storage.rs` tests each piece (`.job` format, write through `.tmp`, moves, `load` refusing broken files, wrong ids and a job in two folders) in its own temp folder from `temp_dir(name)`.
+- **Not covered:** the power cut, as in D46. The folder syncs (D50) protect against it, but only pulling the plug would prove it.
 
 ## Open questions
 
