@@ -10,7 +10,8 @@ use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
 
 const ADDRESS: &str = "127.0.0.1:4747";
-const LOG_FILE: &str = "jobs.log"; // in the folder the server is started from (D34)
+const LOG_DIR: &str = "logs/queue"; // in the folder the server is started from (D34, D47)
+const OLD_LOG_FILE: &str = "jobs.log"; // startup still reads this until step 32
 
 fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
     // Move expired jobs back first, so every command sees an up-to-date queue (D4).
@@ -59,10 +60,10 @@ fn handle_client(stream: TcpStream, queue: &mut Queue, storage: &mut Storage) ->
         };
 
         // Save what changed before replying: a reply is a promise (D14). If the save fails,
-        // the queue in memory has changed but the log has not. Carrying on would make the
-        // two disagree for good, so stop the server; a restart replays the log (D43).
+        // the queue in memory has changed but the folders have not. Carrying on would make
+        // the two disagree for good, so stop the server; a restart reads the folders (D43).
         if let Err(e) = storage.append(&queue.drain_changes()) {
-            eprintln!("cannot save to {LOG_FILE}: {e}; stopping the server");
+            eprintln!("cannot save to {LOG_DIR}: {e}; stopping the server");
             std::process::exit(1);
         }
 
@@ -78,14 +79,14 @@ fn restore(path: &str, now: Instant) -> Result<Queue, String> {
 
 fn main() {
     // Rebuild the queue from the log before anyone can connect (D17).
-    let mut queue = match restore(LOG_FILE, Instant::now()) {
+    let mut queue = match restore(OLD_LOG_FILE, Instant::now()) {
         Ok(queue) => queue,
         Err(reason) => {
-            eprintln!("cannot read {LOG_FILE}: {reason}; not starting");
+            eprintln!("cannot read {OLD_LOG_FILE}: {reason}; not starting");
             std::process::exit(1);
         }
     };
-    let mut storage = Storage::open(LOG_FILE).expect("could not open jobs.log");
+    let mut storage = Storage::open(LOG_DIR).expect("could not open the queue folder");
     let listener = TcpListener::bind(ADDRESS).expect("could not bind the server address");
 
     for stream in listener.incoming() {
@@ -131,30 +132,30 @@ mod tests {
     #[test]
     fn check_handle_client_answers_every_line() {
         let mut queue = Queue::new();
-        let mut storage = Storage::open(&storage::temp_log("answers")).unwrap();
+        let mut storage = Storage::open(&storage::temp_dir("answers")).unwrap();
 
         assert_eq!(talk("add a\ntake\n", &mut queue, &mut storage), "ok 1\njob 1 a\n");
     }
 
     #[test]
-    fn check_handle_client_saves_changes_to_the_log() {
-        let path = storage::temp_log("saves_changes");
+    fn check_handle_client_saves_changes_to_the_folders() {
+        let dir = storage::temp_dir("saves_changes");
         let mut queue = Queue::new();
-        let mut storage = Storage::open(&path).unwrap();
+        let mut storage = Storage::open(&dir).unwrap();
 
-        // the bad line and the failed confirm change nothing, so they leave no line
+        // the bad line and the failed confirm change nothing, so they move no file
         talk("add resize cat.png\ntake\nbogus\nconfirm 9\nconfirm 1\n", &mut queue, &mut storage);
 
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "add 1 resize cat.png\ntake 1\nconfirm 1\n"
-        );
+        let folder = std::path::Path::new(&dir);
+        assert!(folder.join("done/1.job").exists());
+        assert_eq!(std::fs::read_dir(folder.join("waiting")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(folder.join("taken")).unwrap().count(), 0);
     }
 
     #[test]
     fn check_handle_client_drops_a_half_sent_line() {
         let mut queue = Queue::new();
-        let mut storage = Storage::open(&storage::temp_log("half_sent")).unwrap();
+        let mut storage = Storage::open(&storage::temp_dir("half_sent")).unwrap();
 
         // the last line has no newline: the client vanished mid-sentence (D16)
         assert_eq!(talk("add a\nadd ghost", &mut queue, &mut storage), "ok 1\n");
@@ -246,46 +247,6 @@ mod tests {
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(2, String::from("second")));
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(3, String::from("third")));
         assert_eq!(execute(Command::Add(String::from("new")), &mut queue, now), Reply::Added(4));
-    }
-
-    #[test]
-    fn check_restore_does_not_write_the_replayed_changes_again() {
-        let path = storage::temp_log("restore_no_rewrite");
-        std::fs::write(&path, "add 1 job\ntake 1\n").unwrap();
-        let mut queue = restore(&path, Instant::now()).unwrap();
-        let mut storage = Storage::open(&path).unwrap();
-
-        talk("add another\n", &mut queue, &mut storage);
-
-        // only the new line was added; the old lines are not doubled
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "add 1 job\ntake 1\nadd 2 another\n"
-        );
-    }
-
-    #[test]
-    fn check_restore_survives_a_kill_at_any_byte_of_the_log() {
-        // A real log, written by the real command path.
-        let path = storage::temp_log("kill_any_byte");
-        let mut queue = Queue::new();
-        let mut storage = Storage::open(&path).unwrap();
-        talk("add first\nadd second job\ntake\nconfirm 1\ntake\nadd third\n", &mut queue, &mut storage);
-        let log = std::fs::read_to_string(&path).unwrap();
-
-        // A kill can stop the file after any byte. Every such file must start the server.
-        let cut_path = storage::temp_log("kill_any_byte_cut");
-        for length in 0..=log.len() {
-            std::fs::write(&cut_path, &log[..length]).unwrap();
-            assert!(restore(&cut_path, Instant::now()).is_ok(), "log cut at byte {}", length);
-        }
-
-        // The whole file gives back the whole state: job 2 taken, job 3 waiting, next ID 4.
-        let mut restored = restore(&path, Instant::now()).unwrap();
-        let now = Instant::now();
-        assert_eq!(execute(Command::Take, &mut restored, now), Reply::Job(3, String::from("third")));
-        assert_eq!(execute(Command::Confirm(2), &mut restored, now), Reply::Confirmed);
-        assert_eq!(execute(Command::Add(String::from("new")), &mut restored, now), Reply::Added(4));
     }
 
     #[test]

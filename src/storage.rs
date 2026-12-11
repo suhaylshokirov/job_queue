@@ -2,19 +2,9 @@ use crate::queue::Change;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-// The file format of jobs.log (D18). One line per change.
-fn to_line(change: &Change) -> String {
-    match change {
-        Change::Add(id, payload) => format!("add {} {}", id, payload),
-        Change::Take(id) => format!("take {}", id),
-        Change::Confirm(id) => format!("confirm {}", id),
-        Change::Retry(id) => format!("retry {}", id),
-        Change::Dead(id) => format!("dead {}", id),
-    }
-}
-
-// The reverse of to_line: one line of jobs.log back into a Change.
+// One line of the old jobs.log back into a Change (D18). Removed in step 32.
 fn parse_line(line: &str) -> Result<Change, String> {
     let (word, rest) = line
         .split_once(' ')
@@ -223,38 +213,88 @@ pub fn load(path: &str) -> io::Result<Vec<Change>> {
     Ok(changes)
 }
 
+// The queue's folder (D47), e.g. logs/queue. It holds one folder per job state.
 pub struct Storage {
-    file: File,
+    dir: PathBuf,
 }
 
+const FOLDERS: [&str; 4] = ["waiting", "taken", "done", "dead"];
+
 impl Storage {
-    // Opens the log for appending; creates it if it doesn't exist (D17).
-    pub fn open(path: &str) -> io::Result<Storage> {
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Storage { file })
+    // Opens the queue's folder; creates it and its four state folders if they are missing.
+    pub fn open(dir: &str) -> io::Result<Storage> {
+        for folder in FOLDERS {
+            fs::create_dir_all(Path::new(dir).join(folder))?;
+        }
+        Ok(Storage { dir: PathBuf::from(dir) })
     }
 
-    // Writes one line per change, at the end of the file, and makes sure they
-    // reached the disk before returning (D22).
+    // Saves every change, in order, and makes sure each reached the disk before returning
+    // (D22, D50). No changes (a bad command, an empty take...): nothing to do.
     pub fn append(&mut self, changes: &[Change]) -> io::Result<()> {
-        // Nothing changed (a bad command, an empty take...): nothing to write, and no
-        // reason to pay for a slow sync.
-        if changes.is_empty() {
-            return Ok(());
-        }
-
-        // Build the whole text first and write it with a single call, so a command's
-        // lines go to the file together, not in many tiny pieces.
-        let mut text = String::new();
         for change in changes {
-            text.push_str(&to_line(change));
-            text.push('\n');
+            self.save(change)?;
         }
-        self.file.write_all(text.as_bytes())?;
+        Ok(())
+    }
 
-        // write_all only hands the bytes to the operating system, which may keep them in
-        // memory for a while. sync_all waits until they are really on the disk.
-        self.file.sync_all()
+    // One change on the disk: move the job's file first, then update what's inside (D50).
+    fn save(&self, change: &Change) -> io::Result<()> {
+        let now = now_secs();
+
+        match change {
+            Change::Add(id, payload) => {
+                let job = SavedJob {
+                    id: *id,
+                    payload: payload.clone(),
+                    tries: 0,
+                    created: now,
+                    queued: now,
+                    taken: None,
+                    confirmed: None,
+                };
+                write_job(&self.folder("waiting"), &job)
+            }
+            Change::Take(id) => {
+                let mut job = self.move_and_read(*id, "waiting", "taken")?;
+                job.tries += 1; // the same +1 the queue did in memory
+                job.taken = Some(now);
+                write_job(&self.folder("taken"), &job)
+            }
+            Change::Retry(id) => {
+                let mut job = self.move_and_read(*id, "taken", "waiting")?;
+                job.queued = now; // it joins the back of the line now (D10)
+                write_job(&self.folder("waiting"), &job)
+            }
+            Change::Dead(id) => {
+                self.move_and_read(*id, "taken", "dead")?; // nothing to update inside
+                Ok(())
+            }
+            Change::Confirm(id) => {
+                let mut job = self.move_and_read(*id, "taken", "done")?;
+                job.confirmed = Some(now);
+                write_job(&self.folder("done"), &job)
+            }
+        }
+    }
+
+    fn folder(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    // Moves job <id> from one state folder to another and reads what its file holds.
+    fn move_and_read(&self, id: u64, from: &str, to: &str) -> io::Result<SavedJob> {
+        move_job(&self.folder(from), &self.folder(to), id)?;
+        read_job(&self.folder(to).join(format!("{}.job", id)))
+    }
+}
+
+// Wall-clock time in whole seconds since 1970 (D49). Only the files use it: deadlines use
+// Instant, which can't be saved but never jumps backwards.
+fn now_secs() -> u64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs(),
+        Err(_) => 0, // the clock is set before 1970: save 0 rather than stop the server
     }
 }
 
@@ -282,77 +322,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_every_change_has_its_line() {
-        assert_eq!(
-            to_line(&Change::Add(1, String::from("send email to bob"))),
-            "add 1 send email to bob"
-        );
-        assert_eq!(to_line(&Change::Take(2)), "take 2");
-        assert_eq!(to_line(&Change::Confirm(2)), "confirm 2");
-        assert_eq!(to_line(&Change::Retry(3)), "retry 3");
-        assert_eq!(to_line(&Change::Dead(3)), "dead 3");
-    }
-
-    #[test]
-    fn check_append_writes_one_line_per_change() {
-        let path = temp_log("one_line_per_change");
-        let mut storage = Storage::open(&path).unwrap();
-
-        storage
-            .append(&[Change::Add(1, String::from("a b")), Change::Take(1)])
-            .unwrap();
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "add 1 a b\ntake 1\n");
-    }
-
-    #[test]
-    fn check_reopening_adds_to_the_end() {
-        let path = temp_log("reopening");
-
-        Storage::open(&path).unwrap().append(&[Change::Take(1)]).unwrap();
-        Storage::open(&path).unwrap().append(&[Change::Confirm(1)]).unwrap();
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "take 1\nconfirm 1\n");
-    }
-
-    #[test]
-    fn check_appending_no_changes_writes_nothing() {
-        let path = temp_log("no_changes");
-        let mut storage = Storage::open(&path).unwrap();
-
-        storage.append(&[]).unwrap();
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "");
-    }
-
-    #[test]
-    fn check_append_reports_a_failed_write() {
-        let path = temp_log("failed_write");
-        fs::write(&path, "").unwrap(); // the file must exist to be opened read-only
-
-        // A file opened for reading only: every write to it fails.
-        let file = File::open(&path).unwrap();
-        let mut storage = Storage { file };
-
-        assert!(storage.append(&[Change::Take(1)]).is_err());
-    }
-
-    #[test]
-    fn check_every_line_parses_back_into_its_change() {
-        let changes = [
-            Change::Add(1, String::from("send email to bob")),
-            Change::Take(2),
-            Change::Confirm(2),
-            Change::Retry(3),
-            Change::Dead(3),
-        ];
-
-        for change in changes {
-            assert_eq!(parse_line(&to_line(&change)), Ok(change));
-        }
-    }
-
-    #[test]
     fn check_parse_keeps_spaces_in_the_payload() {
         assert_eq!(
             parse_line("add 7 a  b c "),
@@ -375,21 +344,6 @@ mod tests {
         ] {
             assert!(parse_line(line).is_err(), "should refuse: '{}'", line);
         }
-    }
-
-    #[test]
-    fn check_load_reads_back_what_append_wrote() {
-        let path = temp_log("load_round_trip");
-        let changes = vec![
-            Change::Add(1, String::from("resize cat.png")),
-            Change::Take(1),
-            Change::Retry(1),
-            Change::Take(1),
-            Change::Confirm(1),
-        ];
-        Storage::open(&path).unwrap().append(&changes).unwrap();
-
-        assert_eq!(load(&path).unwrap(), changes);
     }
 
     #[test]
@@ -434,17 +388,6 @@ mod tests {
 
         assert_eq!(load(&path).unwrap(), Vec::new());
         assert_eq!(fs::read_to_string(&path).unwrap(), "");
-    }
-
-    #[test]
-    fn check_the_next_append_after_a_cut_starts_on_a_clean_line() {
-        let path = temp_log("append_after_cut");
-        fs::write(&path, "add 1 a\nadd 2 hal").unwrap();
-
-        load(&path).unwrap();
-        Storage::open(&path).unwrap().append(&[Change::Take(1)]).unwrap();
-
-        assert_eq!(fs::read_to_string(&path).unwrap(), "add 1 a\ntake 1\n");
     }
 
     #[test]
@@ -569,5 +512,131 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("7.job"), "got: {error}");
+    }
+
+    // ----- Storage: each change moves a job file (D47, D50) -----
+
+    // Reads <dir>/<folder>/<id>.job, so tests can check where a job is and what it holds.
+    fn job_in(dir: &str, folder: &str, id: u64) -> SavedJob {
+        read_job(&Path::new(dir).join(folder).join(format!("{}.job", id))).unwrap()
+    }
+
+    fn is_empty(dir: &str, folder: &str) -> bool {
+        fs::read_dir(Path::new(dir).join(folder)).unwrap().next().is_none()
+    }
+
+    #[test]
+    fn check_open_creates_the_four_folders() {
+        let dir = temp_dir("open");
+
+        Storage::open(&dir).unwrap();
+
+        for folder in ["waiting", "taken", "done", "dead"] {
+            assert!(Path::new(&dir).join(folder).is_dir(), "{folder} missing");
+        }
+    }
+
+    #[test]
+    fn check_add_writes_a_waiting_job() {
+        let dir = temp_dir("add");
+
+        Storage::open(&dir)
+            .unwrap()
+            .append(&[Change::Add(1, String::from("a b"))])
+            .unwrap();
+
+        let job = job_in(&dir, "waiting", 1);
+        assert_eq!(job.payload, "a b");
+        assert_eq!(job.tries, 0);
+        assert_eq!(job.created, job.queued);
+        assert_eq!(job.taken, None);
+        assert_eq!(job.confirmed, None);
+    }
+
+    #[test]
+    fn check_take_moves_the_job_and_counts_a_try() {
+        let dir = temp_dir("take");
+        let mut storage = Storage::open(&dir).unwrap();
+
+        storage
+            .append(&[Change::Add(1, String::from("a")), Change::Take(1)])
+            .unwrap();
+
+        assert!(is_empty(&dir, "waiting"));
+        let job = job_in(&dir, "taken", 1);
+        assert_eq!(job.tries, 1);
+        assert!(job.taken.is_some());
+    }
+
+    #[test]
+    fn check_confirm_moves_to_done_with_a_time() {
+        let dir = temp_dir("confirm");
+        let mut storage = Storage::open(&dir).unwrap();
+
+        storage
+            .append(&[Change::Add(1, String::from("a")), Change::Take(1), Change::Confirm(1)])
+            .unwrap();
+
+        assert!(is_empty(&dir, "taken"));
+        assert!(job_in(&dir, "done", 1).confirmed.is_some());
+    }
+
+    #[test]
+    fn check_retry_goes_back_to_waiting_and_dead_goes_to_dead() {
+        let dir = temp_dir("retry_dead");
+        let mut storage = Storage::open(&dir).unwrap();
+
+        storage
+            .append(&[
+                Change::Add(1, String::from("a")),
+                Change::Add(2, String::from("b")),
+                Change::Take(1),
+                Change::Take(2),
+                Change::Retry(1),
+                Change::Dead(2),
+            ])
+            .unwrap();
+
+        assert!(is_empty(&dir, "taken"));
+        let retried = job_in(&dir, "waiting", 1);
+        assert_eq!(retried.tries, 1);
+        assert!(retried.queued >= retried.created);
+        assert_eq!(job_in(&dir, "dead", 2).tries, 1);
+    }
+
+    #[test]
+    fn check_retry_then_take_in_one_command() {
+        let dir = temp_dir("retry_take");
+        let mut storage = Storage::open(&dir).unwrap();
+        storage
+            .append(&[Change::Add(1, String::from("a")), Change::Take(1)])
+            .unwrap();
+
+        // expire puts job 1 back, then take takes it again: one command, two changes
+        storage.append(&[Change::Retry(1), Change::Take(1)]).unwrap();
+
+        assert!(is_empty(&dir, "waiting"));
+        assert_eq!(job_in(&dir, "taken", 1).tries, 2);
+    }
+
+    #[test]
+    fn check_appending_no_changes_writes_nothing() {
+        let dir = temp_dir("no_changes");
+        let mut storage = Storage::open(&dir).unwrap();
+
+        storage.append(&[]).unwrap();
+
+        for folder in ["waiting", "taken", "done", "dead"] {
+            assert!(is_empty(&dir, folder), "{folder} is not empty");
+        }
+    }
+
+    #[test]
+    fn check_append_reports_a_failed_write() {
+        let dir = temp_dir("failed_write");
+        let mut storage = Storage::open(&dir).unwrap();
+        fs::remove_dir_all(Path::new(&dir).join("waiting")).unwrap(); // nowhere to write
+
+        assert!(storage.append(&[Change::Add(1, String::from("a"))]).is_err());
     }
 }
