@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 6 are done. Part 7: step 39 is done, and the cleaning moved to pandas (D65). Next: step 40 (tables and the one-time loader). Later: several named queues, threads for several clients.
+**Now:** Parts 1 to 6 are done. Part 7: steps 39 and 40 are done (the cleaning uses pandas, D65). Next: step 41 (the cleaning rules with pandas). Later: several named queues, threads for several clients.
 
 ---
 
@@ -104,14 +104,14 @@ Which task owns which columns:
   - [x] Write the 50 rows by hand: real titles, mostly clean, dirty on purpose (`usA`, `'2019`, `90min`, `N/A`…),
         quotes around values with commas, no newlines inside a value
   - [x] `python3 -m unittest discover -s worker -v` → 4 tests OK
-- [ ] 40. **Tables and the one-time loader** (`sql/schema.sql`, `worker/db.py`, `worker/load_raw.py`, `worker/test_load.py`)
-  - [ ] Once, by hand: `sudo -u postgres createuser --createdb vntrxz`
-  - [ ] `.venv` with `psycopg[binary]>=3.1` and `pandas>=2.2` (D65); `.gitignore` gets `.venv/` and `__pycache__/`
-  - [ ] `make venv`, `make db-setup` (creates `netflix` and `netflix_test`), `make db-load`
-  - [ ] `sql/schema.sql`: `raw_titles` (all TEXT), `titles` (typed, `show_id` primary key), `title_genres` (`show_id`, `genre`)
-  - [ ] `db.py`: `connect(dbname=None)` (`$DATABASE_URL`, else `dbname=netflix`), `create_tables`, `reset_clean`, `CSV_PATH`
-  - [ ] `load_raw(conn) -> int`: in one transaction, empty `raw_titles` and COPY the CSV in (file opened in binary mode)
-  - [ ] Tests (in `netflix_test`): 50 rows; loading twice is still 50; raw values kept as they are; `reset_clean` leaves raw alone
+- [x] 40. **Tables and the one-time loader** (`sql/schema.sql`, `worker/db.py`, `worker/load_raw.py`, `worker/test_load.py`)
+  - [x] Once, by hand: `sudo -u postgres createuser --createdb vntrxz`
+  - [x] `.venv` with `psycopg[binary]>=3.1` and `pandas>=2.2` (D65); `.gitignore` gets `.venv/` and `__pycache__/`
+  - [x] `make venv`, `make db-setup` (creates `netflix` and `netflix_test`), `make db-load`
+  - [x] `sql/schema.sql`: `raw_titles` (all TEXT), `titles` (typed, `show_id` primary key), `title_genres` (`show_id`, `genre`)
+  - [x] `db.py`: `connect(dbname=None)` (`$DATABASE_URL`, else `dbname=netflix`), `create_tables`, `reset_clean`, `CSV_PATH`
+  - [x] `load_raw(conn) -> int`: in one transaction, empty `raw_titles` and COPY the CSV in (file opened in binary mode)
+  - [x] Tests (in `netflix_test`): 50 rows; loading twice is still 50; raw values kept as they are; `reset_clean` leaves raw alone
 - [ ] 41. **The cleaning rules with pandas** (`worker/clean.py`, `worker/test_clean.py`, D65)
   - [ ] Tests first, exact cases, each function takes and returns a `pd.Series`: `blank_mask`, `clean_title`, `clean_director`, `clean_rating`, `clean_type`,
         `clean_country`, `clean_date`, `clean_year`, `clean_duration`, `clean_genres`

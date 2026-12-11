@@ -5,7 +5,7 @@ SERVER  := ./target/debug/job_queue
 QUEUE   := logs/queue
 ADDRESS := 127.0.0.1 4747
 
-.PHONY: help build server fresh client crash status job tmp damage repair clean-logs test try restart check
+.PHONY: help build server fresh client crash status job tmp damage repair clean-logs test try restart check venv db-setup db-load
 
 help: ## list every shortcut
 	@grep -E '^[a-z-]+:.*## ' Makefile | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -66,3 +66,16 @@ restart: ## end-to-end kill -9 and restart check
 	./scripts/restart.sh
 
 check: test try restart ## everything above, in order
+
+# ----- the Netflix cleaning demo (Python worker + PostgreSQL) -----
+
+venv: ## create .venv and install psycopg and pandas
+	python3 -m venv .venv
+	.venv/bin/pip install -r worker/requirements.txt
+
+db-setup: ## create the databases netflix and netflix_test (safe to repeat)
+	createdb netflix || true
+	createdb netflix_test || true
+
+db-load: ## copy data/netflix_titles.csv into raw_titles (safe to repeat)
+	.venv/bin/python worker/load_raw.py

@@ -1,3 +1,5 @@
 /target
 jobs.log
 logs/
+.venv/
+__pycache__/
