@@ -1,4 +1,5 @@
 use crate::queue::Change;
+use crate::storage::Loaded;
 use std::collections::HashMap;
 
 // A job goes to dead/ after this many tries. Must match the 3 in queue::expire (D5).
@@ -24,6 +25,24 @@ impl Monitor {
         tries: HashMap<u64, u32>,
     ) -> Monitor {
         Monitor { waiting, taken, done, dead, tries }
+    }
+
+    // Starts from what startup read back from the folders (D51), so the counts and tries
+    // carry on from before the restart.
+    pub fn from_loaded(loaded: &Loaded) -> Monitor {
+        let mut tries = HashMap::new();
+        // chain joins the three lists into one, so a single loop walks them all
+        for (id, _, job_tries) in loaded.waiting.iter().chain(&loaded.taken).chain(&loaded.dead) {
+            tries.insert(*id, *job_tries);
+        }
+
+        Monitor::new(
+            loaded.waiting.len(),
+            loaded.taken.len(),
+            loaded.done,
+            loaded.dead.len(),
+            tries,
+        )
     }
 
     // "waiting 2 | taken 1 | done 5 | dead 0"
@@ -109,6 +128,23 @@ mod tests {
 
     fn empty() -> Monitor {
         Monitor::new(0, 0, 0, 0, HashMap::new())
+    }
+
+    #[test]
+    fn check_from_loaded_counts_and_keeps_tries() {
+        let loaded = Loaded {
+            waiting: vec![(5, String::from("e"), 2)],
+            taken: vec![(3, String::from("c"), 1)],
+            dead: vec![],
+            next_id: 9,
+            done: 4,
+        };
+
+        let mut monitor = Monitor::from_loaded(&loaded);
+
+        assert_eq!(monitor.counts(), "waiting 1 | taken 1 | done 4 | dead 0");
+        // job 5 was tried twice before the restart: this is its last try
+        assert!(monitor.record(&Change::Take(5), 0).contains("try 3 of 3"));
     }
 
     #[test]

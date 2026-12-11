@@ -236,6 +236,7 @@ pub struct Loaded {
     pub taken: Vec<(u64, String, u32)>,
     pub dead: Vec<(u64, String, u32)>,
     pub next_id: u64,
+    pub done: usize, // how many finished jobs are in done/: only counted, never loaded (D54)
 }
 
 // Reads the queue's folders back at startup (D51). A broken file, a file name that isn't
@@ -282,6 +283,7 @@ pub fn load(dir: &str) -> io::Result<Loaded> {
         taken: parts(taken),
         dead: parts(dead),
         next_id,
+        done: done.len(),
     })
 }
 
@@ -336,7 +338,7 @@ fn parts(jobs: Vec<SavedJob>) -> Vec<(u64, String, u32)> {
 
 // Wall-clock time in whole seconds since 1970 (D49). Only the files use it: deadlines use
 // Instant, which can't be saved but never jumps backwards.
-fn now_secs() -> u64 {
+pub fn now_secs() -> u64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_secs(),
         Err(_) => 0, // the clock is set before 1970: save 0 rather than stop the server
@@ -622,6 +624,7 @@ mod tests {
         assert_eq!(loaded.taken, vec![(2, String::from("two"), 1)]);
         assert_eq!(loaded.dead, vec![]);
         assert_eq!(loaded.next_id, 4);
+        assert_eq!(loaded.done, 1);
     }
 
     #[test]
@@ -642,6 +645,7 @@ mod tests {
         let loaded = load(&dir).unwrap();
 
         assert_eq!(loaded.next_id, 9); // job 8's ID is never handed out again (D6)
+        assert_eq!(loaded.done, 1);
         assert!(loaded.waiting.is_empty() && loaded.taken.is_empty() && loaded.dead.is_empty());
     }
 
