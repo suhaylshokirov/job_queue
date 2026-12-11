@@ -458,6 +458,33 @@ Amends D59 and D62. The worker is still Python, but a `clean_*` function now tak
 - Packages in `.venv`: `psycopg[binary]>=3.1` and `pandas>=2.2`. The tests still use `unittest`, with `pd.Series(...).tolist()` for the exact cases.
 - **Rejected:** plain-Python loops (the user: "nobody cleans data in pure Python"); cleaning in SQL (rules are harder to test one by one); `pd.read_sql` through a SQLAlchemy engine (one more package for no gain).
 
+### D66. The worker is a loop of `take` → `run_task` → `confirm`, one job at a time, on one connection. (Decided, 2026-12-11)
+Design: `docs/superpowers/specs/2026-12-11-worker-loop-design.md`. The worker (`worker/worker.py`) connects once, asks for a job, runs `run_task(conn, payload)` with the payload as the task name, and sends `confirm <id>` only after the task returned. The server doesn't change.
+- **Why:** it is the whole point of the queue: `take` hands out a job, `confirm` says it was finished. One job at a time because the server handles one client at a time (D16) and a task is one transaction (D62).
+- **Not covered:** two workers at once (the "threads" extra); a task that takes longer than the 7 s limit (D26): its confirm is late and gets rejected (D60), the job runs again, which is safe because tasks can be repeated (D58).
+
+### D67. A task that fails is not confirmed; the worker does no retrying of its own. (Decided, 2026-12-11, the user's call)
+Any exception from `run_task` (unknown name, database down, a bug) is printed as `FAILED` and the loop goes on to the next `take`. The job stays in `taken/`, the 7 s limit runs out, the server puts it back in the line, and after 3 takes it goes to `dead/` (D4, D5).
+- **Why:** the server already has retries and a dead folder; copying them into the worker would be two retry systems that can disagree. The server's terminal shows `RETRY` and `DEAD` lines (D54), which is a good demo of failure handling. The protocol has no "failed" reply anyway (D3).
+- **Why not confirm failed jobs:** `confirm` means "done"; confirming a failure would delete the job for good.
+- **Side effect:** a bad payload such as `add foo` is retried 3 times and ends in `dead/`; a good demo of the dead folder, and the worker never crashes on it.
+- **Rejected:** the worker counting its own tries (a second counter next to `tries` in the server).
+
+### D68. When the queue is empty the worker waits 1 second and asks again; `--drain` stops instead. (Decided, 2026-12-11, Claude's call)
+`IDLE` is printed once per empty stretch, not once per second.
+- **Why:** a real worker runs until stopped; polling once a second is cheap for a server this size and a new job is picked up within a second. `--drain` makes a demo or a test end by itself when the line is empty.
+- **Rejected:** exit when empty by default (a worker that stops as soon as the producer is a little slow is useless); a longer or growing wait (more code and nothing to show for it).
+
+### D69. The protocol words live in `worker/client.py`; the loop only sees Python values. (Decided, 2026-12-11, Claude's call)
+`QueueClient` has `add(payload) -> id`, `take() -> (id, payload) | None`, `confirm(id)`. A rejected confirm (`error, reason: …`) raises `Rejected(reason)`; a connection that closed or a reply it doesn't know raises `ProtocolError`.
+- **Why:** same split as the server (D12): one place knows the text, so a changed reply word (the "invalid command!" oddity in D33 showed that can happen) changes one file. The loop can be tested with a fake client, the client with a fake server in a thread, and neither needs the Rust server.
+- **Why `Rejected` is not the same as `ProtocolError`:** a late confirm is a normal answer (D60): the worker prints `LATE` and goes on. A closed connection is not (D70).
+
+### D70. If the server goes away, the worker stops with a message. (Decided, 2026-12-11, Claude's call)
+A connection error or `ProtocolError` ends the loop with exit code 1. The job the worker was holding comes back through its time limit (D2).
+- **Why:** reconnect logic is extra code, and a restart is one command (`make worker`); the server keeps its jobs on disk (D43 to D47), so nothing is lost.
+- **Rejected:** retrying the connection forever (hides a wrong port).
+
 ## Open questions
 
 None right now.

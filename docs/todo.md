@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 7 are done (Part 7: the Netflix cleaning demo, with pandas, D65). Next: the worker loop over TCP (`take` → `run_task` → `confirm`). Later: several named queues, threads for several clients.
+**Now:** Part 8, step 43: `worker/client.py`, the TCP client that speaks `add`, `take` and `confirm`. Parts 1 to 7 are done. Later: several named queues, threads for several clients.
 
 ---
 
@@ -127,7 +127,25 @@ Which task owns which columns:
   - [x] By hand: run the tasks in any order and watch `make db-show` fill up, one column at a time
   - [x] Diagram `docs/diagrams/06-cleaning-tasks.md`: CSV → `raw_titles` → 7 arrows into the columns each task owns
 
-Next part: the Python worker loop over TCP (`take` → `run_task` → `confirm`).
+## Part 8: The worker loop over TCP (`worker/`, D66 to D70)
+
+Plan: [worker loop plan](superpowers/plans/2026-12-11-worker-loop.md).
+Design: [worker loop design](superpowers/specs/2026-12-11-worker-loop-design.md).
+Nothing in `src/` changes. A failed task is not confirmed; the server's time limit does the retrying (D67).
+
+- [ ] 43. **The TCP client** (`worker/client.py`, `worker/test_client.py`, D69)
+  - [ ] Tests first, against a fake server in a thread: `add`, `take` (a job, with spaces in the payload, and `empty`), `confirm` (ok and rejected), a closed connection, an unknown reply
+  - [ ] `QueueClient` with `add`, `take`, `confirm`, `close`; `Rejected` and `ProtocolError`
+- [ ] 44. **The loop** (`worker/worker.py`, `worker/test_worker.py`, D66 to D68, D70)
+  - [ ] Tests first, with a fake client and `netflix_test`: done, unknown task, task raises, late confirm, idle, `--drain` stops, no drain waits 1 s
+  - [ ] `work_once`, `run`, `main` (`--host`, `--port`, `--drain`); one line per event
+- [ ] 45. **Seeding and shortcuts** (`worker/enqueue.py`, `Makefile`, `scripts/worker.sh`)
+  - [ ] `make seed`, `make worker`, `make worker-drain`, `make worker-try`
+  - [ ] By hand: server in one terminal, `make seed` then `make worker-drain` in another; watch `make status` and `make db-show`
+- [ ] 46. **Documentation**
+  - [ ] Diagrams `07-worker-loop.md` and `08-whole-system.md` (every piece on one page)
+
+Next part: several named queues, threads for several clients.
 
 ## Optional extras
 
