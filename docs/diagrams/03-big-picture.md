@@ -77,5 +77,8 @@ not be sent until the change would survive a crash.
 ## Two different "logs"
 
 - **`logs/queue/`**: the storage folders. One `key=value` file per job, used to rebuild the queue.
-- **Terminal messages** (`eprintln!`): for a human watching the server, e.g. "job 7 timed out, try 2 of 3".
-  Nothing reads them back.
+- **Terminal messages**: for a human watching the server (D54). Events go to stdout, one line per
+  saved change with the counts after it, e.g.
+  `12:04:06  RETRY  job 7   timed out, back to waiting   waiting 3 | taken 1 | done 5 | dead 0`.
+  `monitor.rs` builds them; `main` prints them after the save and before the reply. Errors go
+  to stderr (`eprintln!`). Nothing reads them back.

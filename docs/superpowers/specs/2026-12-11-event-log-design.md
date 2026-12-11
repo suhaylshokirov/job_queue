@@ -45,5 +45,6 @@ client 127.0.0.1:53412 disconnected
 - **Times are UTC `HH:MM:SS`** (std has no time zones).
 - Payloads longer than 40 characters are cut to 40 and end in `...`.
 - Events and info lines use `println!` (stdout); errors stay on `eprintln!` (stderr).
-- Labels: `ADD`, `TAKE`, `RETRY`, `DONE`, `DEAD`; columns padded so the counts line up.
+- Labels: `ADD`, `TAKE`, `RETRY`, `DONE`, `DEAD`; columns padded so the counts line up (the detail
+  column is 45 wide, enough for a cut payload in quotes).
 - `queue.rs` doesn't change; `storage`'s saving code doesn't change.

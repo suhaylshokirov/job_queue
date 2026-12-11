@@ -90,9 +90,10 @@ impl Monitor {
             }
         };
 
-        // {:<6} pads to 6 characters, so the columns line up from line to line
+        // {:<6} pads to 6 characters, so the columns line up from line to line. The detail
+        // column is 45 wide: the longest detail is a cut payload, 40 + "..." + 2 quotes.
         format!(
-            "{}  {:<6} {:<7} {:<30} {}",
+            "{}  {:<6} {:<7} {:<45} {}",
             clock(now_secs),
             label,
             format!("job {}", id),
@@ -172,10 +173,18 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                "14:04:01  ADD    job 7   {:<30} waiting 1 | taken 0 | done 0 | dead 0",
+                "14:04:01  ADD    job 7   {:<45} waiting 1 | taken 0 | done 0 | dead 0",
                 "\"send welcome email\""
             )
         );
+    }
+
+    #[test]
+    fn check_counts_line_up_even_for_the_longest_payload() {
+        let short_line = empty().record(&Change::Add(1, String::from("a")), 0);
+        let long_line = empty().record(&Change::Add(1, "x".repeat(100)), 0);
+
+        assert_eq!(short_line.find("waiting"), long_line.find("waiting"));
     }
 
     #[test]

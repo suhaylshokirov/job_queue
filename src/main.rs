@@ -4,6 +4,7 @@ mod queue;
 mod storage;
 
 use protocol::{parse, Command, Reply};
+use monitor::Monitor;
 use queue::Queue;
 use storage::Storage;
 use std::io::{self, BufRead, BufReader, Write};
@@ -34,7 +35,12 @@ fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
 }
 
 // Serves one client until it disconnects or an I/O error happens (D15, D16).
-fn handle_client(stream: TcpStream, queue: &mut Queue, storage: &mut Storage) -> io::Result<()> {
+fn handle_client(
+    stream: TcpStream,
+    queue: &mut Queue,
+    storage: &mut Storage,
+    monitor: &mut Monitor,
+) -> io::Result<()> {
     let mut reader = BufReader::new(&stream);
     let mut writer = &stream;
     let mut line = String::new();
@@ -62,39 +68,62 @@ fn handle_client(stream: TcpStream, queue: &mut Queue, storage: &mut Storage) ->
         // Save what changed before replying: a reply is a promise (D14). If the save fails,
         // the queue in memory has changed but the folders have not. Carrying on would make
         // the two disagree for good, so stop the server; a restart reads the folders (D43).
-        if let Err(e) = storage.append(&queue.drain_changes()) {
+        let changes = queue.drain_changes();
+        if let Err(e) = storage.append(&changes) {
             eprintln!("cannot save to {LOG_DIR}: {e}; stopping the server");
             std::process::exit(1);
+        }
+
+        // Show what changed, only now that it is saved: the terminal never shows anything
+        // the disk doesn't have (D54).
+        let now = storage::now_secs();
+        for change in &changes {
+            println!("{}", monitor.record(change, now));
         }
 
         writeln!(writer, "{}", reply.to_line())?;
     }
 }
 
-// Reads the queue's folders back and rebuilds the queue from them (D51).
-fn restore(dir: &str, now: Instant) -> Result<Queue, String> {
+// Reads the queue's folders back and rebuilds the queue from them (D51), plus the monitor
+// that counts from the same starting point (D54).
+fn restore(dir: &str, now: Instant) -> Result<(Queue, Monitor), String> {
     let loaded = storage::load(dir).map_err(|e| e.to_string())?;
-    Ok(Queue::restore(loaded.waiting, loaded.taken, loaded.dead, loaded.next_id, now))
+    // the monitor first: Queue::restore takes the lists by value, so they're gone after it
+    let monitor = Monitor::from_loaded(&loaded);
+    let queue = Queue::restore(loaded.waiting, loaded.taken, loaded.dead, loaded.next_id, now);
+    Ok((queue, monitor))
 }
 
 fn main() {
     // Rebuild the queue from the folders before anyone can connect (D51).
-    let mut queue = match restore(LOG_DIR, Instant::now()) {
-        Ok(queue) => queue,
+    let (mut queue, mut monitor) = match restore(LOG_DIR, Instant::now()) {
+        Ok(restored) => restored,
         Err(reason) => {
             eprintln!("cannot read {LOG_DIR}: {reason}; not starting");
             std::process::exit(1);
         }
     };
     let mut storage = Storage::open(LOG_DIR).expect("could not open the queue folder");
+    println!("loaded {LOG_DIR}: {}", monitor.counts());
+
     let listener = TcpListener::bind(ADDRESS).expect("could not bind the server address");
+    println!("listening on {ADDRESS}");
 
     for stream in listener.incoming() {
         match stream {
-            Ok(stream) => match handle_client(stream, &mut queue, &mut storage) {
-                Ok(()) => {}
-                Err(e) => eprintln!("client error: {e}"),
-            },
+            Ok(stream) => {
+                // who connected, e.g. 127.0.0.1:53412; "?" if the system can't tell us
+                let client = match stream.peer_addr() {
+                    Ok(address) => address.to_string(),
+                    Err(_) => String::from("?"),
+                };
+                println!("client {client} connected");
+                if let Err(e) = handle_client(stream, &mut queue, &mut storage, &mut monitor) {
+                    eprintln!("client error: {e}");
+                }
+                println!("client {client} disconnected");
+            }
             Err(e) => eprintln!("accept failed: {e}"),
         }
     }
@@ -106,11 +135,17 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::Shutdown;
+    use std::collections::HashMap;
     use std::time::Duration;
+
+    // A monitor with nothing counted yet, for tests that don't look at it.
+    fn fresh_monitor() -> Monitor {
+        Monitor::new(0, 0, 0, 0, HashMap::new())
+    }
 
     // Runs handle_client against a real loopback socket. The client sends `input`,
     // closes its sending side, and we return everything the server replied.
-    fn talk(input: &str, queue: &mut Queue, storage: &mut Storage) -> String {
+    fn talk(input: &str, queue: &mut Queue, storage: &mut Storage, monitor: &mut Monitor) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap(); // port 0: the OS picks a free one
         let address = listener.local_addr().unwrap();
         let input = String::from(input);
@@ -125,7 +160,7 @@ mod tests {
         });
 
         let (stream, _) = listener.accept().unwrap();
-        handle_client(stream, queue, storage).unwrap();
+        handle_client(stream, queue, storage, monitor).unwrap();
         client.join().unwrap()
     }
 
@@ -134,7 +169,7 @@ mod tests {
         let mut queue = Queue::new();
         let mut storage = Storage::open(&storage::temp_dir("answers")).unwrap();
 
-        assert_eq!(talk("add a\ntake\n", &mut queue, &mut storage), "ok 1\njob 1 a\n");
+        assert_eq!(talk("add a\ntake\n", &mut queue, &mut storage, &mut fresh_monitor()), "ok 1\njob 1 a\n");
     }
 
     #[test]
@@ -144,7 +179,7 @@ mod tests {
         let mut storage = Storage::open(&dir).unwrap();
 
         // the bad line and the failed confirm change nothing, so they move no file
-        talk("add resize cat.png\ntake\nbogus\nconfirm 9\nconfirm 1\n", &mut queue, &mut storage);
+        talk("add resize cat.png\ntake\nbogus\nconfirm 9\nconfirm 1\n", &mut queue, &mut storage, &mut fresh_monitor());
 
         let folder = std::path::Path::new(&dir);
         assert!(folder.join("done/job_1.log").exists());
@@ -158,7 +193,7 @@ mod tests {
         let mut storage = Storage::open(&storage::temp_dir("half_sent")).unwrap();
 
         // the last line has no newline: the client vanished mid-sentence (D16)
-        assert_eq!(talk("add a\nadd ghost", &mut queue, &mut storage), "ok 1\n");
+        assert_eq!(talk("add a\nadd ghost", &mut queue, &mut storage, &mut fresh_monitor()), "ok 1\n");
         // only job 1 exists; "ghost" was never added
         let now = Instant::now();
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(1, String::from("a")));
@@ -247,9 +282,10 @@ mod tests {
         let dir = storage::temp_dir("restart");
         let mut queue = Queue::new();
         let mut storage = Storage::open(&dir).unwrap();
-        talk("add first\nadd second job\ntake\nconfirm 1\ntake\nadd third\n", &mut queue, &mut storage);
+        talk("add first\nadd second job\ntake\nconfirm 1\ntake\nadd third\n", &mut queue, &mut storage, &mut fresh_monitor());
 
-        let mut restored = restore(&dir, Instant::now()).unwrap();
+        let (mut restored, monitor) = restore(&dir, Instant::now()).unwrap();
+        assert_eq!(monitor.counts(), "waiting 1 | taken 1 | done 1 | dead 0");
 
         // job 1 is done, job 2 is still taken, job 3 is waiting, and the next ID is 4
         let now = Instant::now();
@@ -265,25 +301,25 @@ mod tests {
         // Take moved job 2 to taken/ but was killed before updating tries and taken=
         let dir = storage::temp_dir("kill_take");
         put(&dir, "taken/job_2.log", "id=2\npayload=b\ntries=0\ncreated=1\nqueued=1\ntaken=\nconfirmed=\n");
-        let mut queue = restore(&dir, now).unwrap();
+        let (mut queue, _) = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Confirm(2), &mut queue, now), Reply::Confirmed);
 
         // Confirm moved job 1 to done/ but was killed before writing confirmed=
         let dir = storage::temp_dir("kill_confirm");
         put(&dir, "done/job_1.log", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
-        let mut queue = restore(&dir, now).unwrap();
+        let (mut queue, _) = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Add(String::from("x")), &mut queue, now), Reply::Added(2));
 
         // Retry moved job 1 back to waiting/ but was killed before updating queued=
         let dir = storage::temp_dir("kill_retry");
         put(&dir, "waiting/job_1.log", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
-        let mut queue = restore(&dir, now).unwrap();
+        let (mut queue, _) = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(1, String::from("a")));
 
         // Add was killed while writing job_3.tmp, before the rename: job 3 never existed
         let dir = storage::temp_dir("kill_add");
         put(&dir, "waiting/job_3.tmp", "id=3\npay");
-        let mut queue = restore(&dir, now).unwrap();
+        let (mut queue, _) = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Empty);
         assert!(!std::path::Path::new(&dir).join("waiting/job_3.tmp").exists());
     }
@@ -296,5 +332,18 @@ mod tests {
         let error = restore(&dir, Instant::now()).err().unwrap();
 
         assert!(error.contains("job_1.log"), "got: {error}");
+    }
+
+    #[test]
+    fn check_handle_client_feeds_the_monitor_only_saved_changes() {
+        let dir = storage::temp_dir("monitor");
+        let mut queue = Queue::new();
+        let mut storage = Storage::open(&dir).unwrap();
+        let mut monitor = fresh_monitor();
+
+        // the bad line and the failed confirm change nothing, so they print nothing
+        talk("add a\nadd b\ntake\nbogus\nconfirm 9\nconfirm 1\n", &mut queue, &mut storage, &mut monitor);
+
+        assert_eq!(monitor.counts(), "waiting 1 | taken 0 | done 1 | dead 0");
     }
 }
