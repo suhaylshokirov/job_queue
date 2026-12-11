@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 6 are done. Part 7: steps 39 and 40 are done (the cleaning uses pandas, D65). Next: step 41 (the cleaning rules with pandas). Later: several named queues, threads for several clients.
+**Now:** Parts 1 to 6 are done. Part 7: steps 39 to 41 are done (the cleaning uses pandas, D65). Next: step 42 (the 7 tasks). Later: several named queues, threads for several clients.
 
 ---
 
@@ -112,12 +112,12 @@ Which task owns which columns:
   - [x] `db.py`: `connect(dbname=None)` (`$DATABASE_URL`, else `dbname=netflix`), `create_tables`, `reset_clean`, `CSV_PATH`
   - [x] `load_raw(conn) -> int`: in one transaction, empty `raw_titles` and COPY the CSV in (file opened in binary mode)
   - [x] Tests (in `netflix_test`): 50 rows; loading twice is still 50; raw values kept as they are; `reset_clean` leaves raw alone
-- [ ] 41. **The cleaning rules with pandas** (`worker/clean.py`, `worker/test_clean.py`, D65)
-  - [ ] Tests first, exact cases, each function takes and returns a `pd.Series`: `blank_mask`, `clean_title`, `clean_director`, `clean_rating`, `clean_type`,
+- [x] 41. **The cleaning rules with pandas** (`worker/clean.py`, `worker/test_clean.py`, D65)
+  - [x] Tests first, exact cases, each function takes and returns a `pd.Series`: `blank_mask`, `clean_title`, `clean_director`, `clean_rating`, `clean_type`,
         `clean_country`, `clean_date`, `clean_year`, `clean_duration`, `clean_genres`
-  - [ ] Write them (vectorised, no row loops): country lookup (`COUNTRY_ALIASES`, unknown spellings title-cased, so `south korea` → `South Korea`); three date formats (`11/27/2019` is month first);
+  - [x] Write them (vectorised, no row loops): country lookup (`COUNTRY_ALIASES`, unknown spellings title-cased, so `south korea` → `South Korea`); three date formats (`11/27/2019` is month first);
         `'2019` / `2019.0` → `2019`; `90min` → (90, None), `3 Seasons` → (None, 3); genres split, trimmed, no repeats or empty pieces
-  - [ ] Run the rules over the real CSV: only the deliberate `unknown` year may come out as None
+  - [x] Run the rules over the real CSV: only the deliberate `unknown` year may come out as None
 - [ ] 42. **The 7 tasks** (`worker/tasks.py`, `worker/run_task.py`, `worker/test_tasks.py`)
   - [ ] Tests first: each task writes only its columns; countries normalized; `split_genres` works on an empty `titles`;
         **every task twice, shuffled, gives the same tables as once in order (D58)**; empty raw → 0 rows; unknown task → `ValueError`
