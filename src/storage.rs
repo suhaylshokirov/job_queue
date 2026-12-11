@@ -39,6 +39,101 @@ fn parse_id(text: &str) -> Result<u64, String> {
     text.parse().map_err(|_| format!("'{}' is not a job ID", text))
 }
 
+// One job as it is saved in its .job file (D48). Times are whole seconds since 1970 (D49);
+// `None` means "hasn't happened yet" and is written as an empty value.
+#[derive(Debug, PartialEq)]
+struct SavedJob {
+    id: u64,
+    payload: String,
+    tries: u32,
+    created: u64,
+    queued: u64, // when the job last went into waiting/: orders the waiting jobs after a restart
+    taken: Option<u64>,
+    confirmed: Option<u64>,
+}
+
+// The text of a .job file: one `key=value` per line, always in this order (D48).
+fn to_text(job: &SavedJob) -> String {
+    format!(
+        "id={}\npayload={}\ntries={}\ncreated={}\nqueued={}\ntaken={}\nconfirmed={}\n",
+        job.id,
+        job.payload,
+        job.tries,
+        job.created,
+        job.queued,
+        time_text(job.taken),
+        time_text(job.confirmed),
+    )
+}
+
+// A time that may not have happened yet: its number, or nothing at all.
+fn time_text(time: Option<u64>) -> String {
+    match time {
+        Some(seconds) => seconds.to_string(),
+        None => String::new(),
+    }
+}
+
+// The reverse of to_text. Every key must be there; an unknown key or a bad number is an error.
+fn parse_text(text: &str) -> Result<SavedJob, String> {
+    // Each key starts as "not seen yet" (None) and is filled in when its line is read.
+    let mut id = None;
+    let mut payload = None;
+    let mut tries = None;
+    let mut created = None;
+    let mut queued = None;
+    let mut taken = None;
+    let mut confirmed = None;
+
+    for line in text.lines() {
+        // split at the first '=' only, so a payload may hold '=' itself
+        let (key, value) = line
+            .split_once('=')
+            .ok_or(format!("'{}' has no '='", line))?;
+
+        match key {
+            "id" => id = Some(parse_number(key, value)?),
+            "payload" => payload = Some(String::from(value)),
+            // tries is a u32 like Job's (not u64), so it gets its own parse
+            "tries" => {
+                let number = value.parse::<u32>();
+                tries = Some(number.map_err(|_| format!("tries '{}' is not a number", value))?);
+            }
+            "created" => created = Some(parse_number(key, value)?),
+            "queued" => queued = Some(parse_number(key, value)?),
+            "taken" => taken = Some(parse_time(key, value)?),
+            "confirmed" => confirmed = Some(parse_time(key, value)?),
+            _ => return Err(format!("unknown key '{}'", key)),
+        }
+    }
+
+    // `?` on a missing key: ok_or turns None into an error that names the key
+    Ok(SavedJob {
+        id: id.ok_or("missing key 'id'")?,
+        payload: payload.ok_or("missing key 'payload'")?,
+        tries: tries.ok_or("missing key 'tries'")?,
+        created: created.ok_or("missing key 'created'")?,
+        queued: queued.ok_or("missing key 'queued'")?,
+        taken: taken.ok_or("missing key 'taken'")?,
+        confirmed: confirmed.ok_or("missing key 'confirmed'")?,
+    })
+}
+
+fn parse_number(key: &str, value: &str) -> Result<u64, String> {
+    value
+        .parse()
+        .map_err(|_| format!("{} '{}' is not a number", key, value))
+}
+
+// A time that may be empty: "" means it hasn't happened yet.
+fn parse_time(key: &str, value: &str) -> Result<Option<u64>, String> {
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(parse_number(key, value)?))
+    }
+}
+
 // The part of the text that is made of complete lines: everything up to and including the
 // last '\n'. A last line with no '\n' was still being written when the server was killed (D21).
 fn whole_lines(text: &str) -> &str {
@@ -316,5 +411,51 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().starts_with("line 2:"), "got: {error}");
+    }
+
+    // ----- the .job file format (D48) -----
+
+    fn sample() -> SavedJob {
+        SavedJob {
+            id: 7,
+            payload: String::from("send welcome email"),
+            tries: 1,
+            created: 100,
+            queued: 100,
+            taken: Some(103),
+            confirmed: None,
+        }
+    }
+
+    #[test]
+    fn check_to_text_writes_one_key_per_line() {
+        assert_eq!(
+            to_text(&sample()),
+            "id=7\npayload=send welcome email\ntries=1\ncreated=100\nqueued=100\ntaken=103\nconfirmed=\n"
+        );
+    }
+
+    #[test]
+    fn check_text_parses_back_into_the_same_job() {
+        assert_eq!(parse_text(&to_text(&sample())), Ok(sample()));
+    }
+
+    #[test]
+    fn check_payload_keeps_equals_and_spaces() {
+        let mut job = sample();
+        job.payload = String::from(" a = b  c ");
+
+        assert_eq!(parse_text(&to_text(&job)).unwrap().payload, " a = b  c ");
+    }
+
+    #[test]
+    fn check_parse_text_refuses_bad_files() {
+        let good = to_text(&sample());
+
+        assert!(parse_text(&good.replace("tries=1\n", "")).is_err()); // missing key
+        assert!(parse_text(&format!("{good}colour=red\n")).is_err()); // unknown key
+        assert!(parse_text(&good.replace("tries=1", "tries=one")).is_err()); // bad number
+        assert!(parse_text(&good.replace("created=100", "created=")).is_err()); // must have a time
+        assert!(parse_text("id 7\n").is_err()); // no '='
     }
 }
