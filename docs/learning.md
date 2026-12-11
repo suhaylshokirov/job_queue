@@ -288,6 +288,34 @@ instead".
 **For the 1-1:** "`impl` blocks take no visibility. `pub` goes on the type and on each method
 separately."
 
+### Q21. Why do we need `self` in `use std::io::{self, BufRead, BufReader, Write};`? (2026-12-10)
+
+**`self` inside the braces means "the module itself".** The line is shorthand for two imports:
+
+```rust
+use std::io;                          // the `self` part: brings the name `io`
+use std::io::{BufRead, BufReader, Write};   // the other three, by their own names
+```
+
+Without `self`, the line would import only `BufRead`, `BufReader` and `Write`. The name `io`
+would not exist in `main.rs`.
+
+**Why we need the name `io`.** `main.rs` writes `io::Result<()>` in the signature of
+`handle_client`. Remove `self` and the compiler says: `failed to resolve: use of undeclared crate
+or module 'io'` (E0433). The three traits and the struct are used by their plain names
+(`BufReader::new`, and `BufRead`/`Write` only need to be in scope for `.lines()` and `writeln!`), so
+they don't need `io::` in front.
+
+**Why we write `io::Result` and don't import `Result`.** `std::io::Result<T>` is a shortcut for
+`Result<T, io::Error>`. If we imported it directly with `use std::io::Result`, it would hide the
+normal `Result` in the whole file, and `Result<Command, String>` would stop compiling. Writing
+`io::Result` keeps the two apart and shows where the error comes from.
+
+**Alternative:** drop `self` and write `std::io::Result<()>` in full. It works, but it's longer.
+
+**For the 1-1:** "`self` in a `use` list imports the module's own name, so `use std::io::{self, ..}`
+is `use std::io;` plus the others. I need it to write `io::Result` in `handle_client`."
+
 ## Networking (TCP)
 
 ### Q11. What do I need to know about TCP in Rust? (2026-12-09)
@@ -359,6 +387,229 @@ restarting the server you can bind the same port again at once (Part 4 tests rel
 newlines and read through a `BufReader`. `read_line` returning `Ok(0)` means the client closed.
 Reads block, so one thread serves one client at a time. Socket errors are values, not panics, so
 we use `?` and never `unwrap()`. Dropping the `TcpStream` closes it."
+
+### Q20. What is `nc`, and why did the second client get nothing until the first one left? (2026-12-10)
+
+**`nc` (netcat)** is a small command-line TCP client. `nc 127.0.0.1 4747` opens a connection to
+that address, sends what you type (stdin) into the socket, and prints what comes back (stdout).
+It knows nothing about our protocol, so it's a bare stand-in for a real client: whatever bytes you
+type go out, one `\n`-ended line at a time. (`nc -l <port>` does the opposite and listens.)
+
+**What you saw, and why.** With the echo server:
+1. Client A connects. `accept` returns, `handle_client` starts and sits in `lines()`, waiting.
+2. Client B connects. The **OS** completes the TCP handshake for us and parks B in the listen
+   *backlog*, so `nc` shows no error. But our code only calls `accept` again after
+   `handle_client` returns, so B is not served yet.
+3. Anything B types is received by the OS and stored in the socket's buffer. Our code can't read
+   it yet.
+4. A closes. `lines()` hits end of file, `handle_client` returns, the `for` loop asks for the next
+   connection, and gets B. `lines()` then reads everything B had already typed, and the echoes
+   all arrive at once.
+
+Nothing was lost, and nothing was broken. This is the single-threaded design (D15) working as
+described in Q11: one client at a time, the rest wait in line.
+
+**Why it matters for the queue.** A worker that connects and sits idle blocks every other worker.
+Options: a read timeout (`set_read_timeout`), or threads (the stretch goal, which would also need
+`Arc<Mutex<Queue>>`).
+
+**For the 1-1:** "`nc` is a plain TCP client. The second client's connection is accepted by the
+OS and waits in the backlog, but my loop only calls `accept` again when `handle_client` returns,
+so it is served after the first one disconnects."
+
+### Q22. What are `TcpListener`, `TcpStream`, `BufReader`, `BufRead` and `Write`? (2026-12-10)
+
+Two **structs** (things that hold data), one wrapper struct, and two **traits** (sets of abilities).
+
+**`TcpListener` (struct): the server's doorway.** It is bound to an address (`127.0.0.1:4747`)
+and waits for clients. It carries no conversation itself. `incoming()` / `accept()` hand out a
+new `TcpStream` for each client that connects. Made once, in `main`.
+
+**`TcpStream` (struct): one connection to one client.** Bytes you read from it come from the
+client, and bytes you write to it go to the client. It implements the `Read` and `Write` traits,
+and so does `&TcpStream`. Dropping it closes the connection. Made once per client.
+
+**`BufReader` (struct): a reading wrapper with a buffer.** `BufReader::new(&stream)` wraps
+anything that can be read. A raw `TcpStream` gives you only "whatever bytes have arrived", with no
+idea where a line ends. `BufReader` pulls a big chunk from the socket into memory and then hands
+it out from there, so you can ask for a whole line. It also saves work: reading one byte at a time
+straight from the socket would be one system call per byte.
+
+**`BufRead` (trait): the "read line by line" abilities.** It is implemented by `BufReader`, and
+it is where `read_line` and `lines()` are defined. `BufReader` is the **thing**; `BufRead` is
+what it **can do**. A trait's methods work only if the trait is in scope, so without
+`use std::io::BufRead` the call `reader.lines()` fails with E0599 ("no method named `lines`
+found"), even though `BufReader` is imported.
+
+**`Write` (trait): the "send bytes out" abilities.** It provides `write`, `write_all`, `flush`
+and the `write!` / `writeln!` macros. `TcpStream`, `&TcpStream`, `File`, `Stdout` and `Vec<u8>`
+all implement it. `writeln!(writer, "{}", line)` needs `Write` in scope. Without it: E0599
+("cannot write into `&TcpStream`", help: trait `Write` is not in scope).
+
+```
+client ──bytes──► TcpStream ──► BufReader ──(BufRead: lines())──► our String lines
+client ◄─bytes─── TcpStream ◄── writeln!(writer, ..)  (Write)
+```
+
+**Not imported: `Read`.** We never call `read` ourselves, only through `BufReader`, so we don't
+need the trait in scope.
+
+**For the 1-1:** "`TcpListener` waits for clients and gives out a `TcpStream` per connection.
+`BufReader` wraps the stream with a buffer, and its `BufRead` trait gives me `lines()`. `Write`
+gives me `writeln!` to answer. Traits have to be imported to use their methods."
+
+### Q23. What arguments does `writeln!` take? (2026-12-10)
+
+```rust
+writeln!(writer, "{}", line)?;
+//       ^^^^^^  ^^^^  ^^^^
+//       1. where to write   2. format string   3. values for the {} (zero or more)
+```
+
+1. **Destination.** Anything with a `write_fmt` method, which in practice means a type that
+   implements `Write` (`&TcpStream`, `File`, `Stdout`, `Vec<u8>`). The macro expands to roughly
+   `writer.write_fmt(format_args!(...))`. Because that is a method call, `writer` is borrowed and
+   not moved, so the loop can reuse it. `&mut self` is why `let mut writer = &stream` needs `mut`.
+2. **Format string.** Must be a string **literal**, written in the source. It can't be a variable:
+   `writeln!(writer, line)` doesn't compile. Each `{}` is replaced by the next value. A value can
+   also be named inside the braces: `writeln!(writer, "{line}")` is the same as ours.
+3. **Values.** One per `{}`, in order. Their types need `Display` (for `{}`) or `Debug` (for `{:?}`).
+
+**Differences from its relatives:**
+- `println!(..)` is the same without the destination, and always writes to stdout.
+- `format!(..)` is the same without the destination, and returns a `String` (Q16).
+- `write!` is the same as `writeln!` but doesn't add the `\n`.
+- `writeln!(writer)` with only the destination writes just a newline.
+
+**It adds `\n`, not `\r\n`.** That matches our protocol (D32), and `nc` and `lines()` handle it.
+
+**Return value.** `io::Result<()>`: writing to a client can fail (they left, `BrokenPipe`). That
+is why we put `?` after it and don't ignore it.
+
+**For the 1-1:** "`writeln!(dest, "format", values..)` is like `println!` but writes into any
+`Write` value and returns an `io::Result`. It adds a newline, borrows the destination, and the
+format string has to be a literal."
+
+### Q24. What does `eprintln!` do? (2026-12-10)
+
+`eprintln!("client error: {e}");` is `println!` that writes to **stderr** (standard error)
+instead of stdout (standard output). The arguments are the same as `println!`: a format string
+literal, then values. It adds a `\n`. `eprint!` is the same without the newline.
+
+**Why a second stream.** Every program starts with two output streams. Stdout is for the
+program's normal output; stderr is for errors and diagnostics. In a terminal they both show on
+screen, but they are separate pipes, so they can be redirected apart:
+
+```
+cargo run > out.txt        # normal output goes to the file, errors still show on screen
+cargo run 2> err.txt       # the reverse
+```
+
+So if a program's real output is piped into another program, error messages don't get mixed into
+that data. Our server prints no normal output, so both uses of `eprintln!` in `main` are
+diagnostics: `client error: ...` and `accept failed: ...`.
+
+**What it does not do.** It prints in the terminal where the server is running. The client
+never sees it. A reply to a client goes through `writeln!(writer, ..)` on the `TcpStream`
+(Q23).
+
+**In `main`:** `Err(e)` holds an `io::Error`. `{e}` prints it with `Display`, e.g.
+`Connection reset by peer (os error 104)`. This is how D16 handles a bad client: report it, then
+carry on with the next one.
+
+**For the 1-1:** "`eprintln!` is `println!` for stderr. Errors go to the second stream so they
+can be redirected separately from normal output. I use it to log client and accept failures
+without stopping the server."
+
+### Q25. The two `use` lines of `main.rs` in three layers: what it is, how Rust does it, what it does in our project (2026-12-10)
+
+```rust
+use std::net::{TcpListener, TcpStream};
+use std::io::{self, BufRead, BufReader, Write};
+```
+
+`use` itself only shortens a path (Q9). All six names come from `std`, so the project stays
+std-only. More detail on each: Q11 (TCP), Q21 (`self`), Q22 (the five types).
+
+| Name | What it is | How Rust does it | In our project |
+|---|---|---|---|
+| `TcpListener` | A server socket: waits at an address for clients to connect | Struct. `bind(addr)` returns `io::Result<TcpListener>`; `incoming()` is an endless iterator of `io::Result<TcpStream>` | `main` makes one on `127.0.0.1:4747` and loops over `incoming()` |
+| `TcpStream` | One live connection: a reliable, ordered byte stream in both directions | Struct that implements `Read` and `Write` (so does `&TcpStream`). Dropping it closes the connection | `handle_client` takes it by value; when the function returns, the client is disconnected |
+| `io` (via `self`) | The std module for input and output of every kind | Gives the name `io`, used for `io::Result<T>` = `Result<T, io::Error>` | The return type of `handle_client`; `?` passes `io::Error` up to `main`, which logs it |
+| `BufReader` | A buffer between you and the source, because TCP has no message boundaries | Generic struct wrapping anything readable: `BufReader::new(&stream)` | Lets us read a command one line at a time (D32) |
+| `BufRead` | The ability to read up to a delimiter, e.g. a line | Trait implemented by `BufReader`; defines `read_line` and `lines()`; must be in scope | `reader.lines()` in the `for` loop; one line is one command; the loop ends at EOF |
+| `Write` | The ability to send bytes out | Trait with `write_all`, `flush`; `writeln!` needs it in scope | `writeln!(writer, ..)` sends the reply line (soon `reply.to_line()`) |
+
+**Flow in `handle_client`:** client bytes → `TcpStream` → `BufReader` → `lines()` (`BufRead`) →
+(step 17: `parse` → `Queue`) → `writeln!` (`Write`) → `TcpStream` → client.
+
+**For the 1-1:** "`TcpListener` accepts clients, and each one is a `TcpStream`. I wrap it in a
+`BufReader` and use `BufRead::lines()` to get one command per line, and `Write` to answer. `io` is
+there for `io::Result`. Everything is from `std`."
+
+### Q26. Why `if let Err(e) = handle_client(..)` in `main`? Is there a simpler way? (2026-12-10)
+
+`handle_client` returns `io::Result<()>`. On success the `Ok` holds `()`, which is nothing, so
+there is nothing to use. We only care about the `Err` case. `if let` is a `match` for exactly that:
+
+```rust
+if let Err(e) = handle_client(stream, &mut queue) {
+    eprintln!("client error: {e}");
+}
+// same as:
+match handle_client(stream, &mut queue) {
+    Ok(()) => {}
+    Err(e) => eprintln!("client error: {e}"),
+}
+```
+
+**The shorter-looking options, and why not:**
+- `handle_client(..).unwrap();` is the shortest, but one client's `ConnectionReset` would panic
+  and kill the server for everyone. D16 says no `unwrap()` on socket I/O.
+- `handle_client(..)?;` needs `main` to return a `Result`, and the first bad client would end the
+  `for` loop and the program. Same problem.
+- `let _ = handle_client(..);` compiles with no warning, but it throws the error away unseen.
+  Calling it with no `let` gives a `#[must_use]` warning (Q8).
+- `handle_client(..).unwrap_or_else(|e| eprintln!("client error: {e}"));` works and is one line,
+  but reads worse than `if let`.
+
+**Why `if let` and not `match`:** the `Ok` arm would be empty. Use `if let` when only one case
+needs code, and `match` when every case does. The outer `match stream { Ok(..) => .., Err(..) => .. }`
+stays a `match` because both arms do something.
+
+**What if `Ok` carried a value (`io::Result<u64>`) and we wanted to use it?** Adding an `else` is
+not enough. `if let Err(e) = r { .. } else { .. }` binds only `e`; the `else` branch has no name
+for the `u64`. Same the other way round: `if let Ok(n) = r { .. } else { .. }` binds `n` but not
+`e`. When both cases need their value, use `match`, which binds in every arm:
+`match r { Ok(n) => println!("{n}"), Err(e) => eprintln!("{e}") }`.
+
+**For the 1-1:** "`if let Err(e) = ..` handles only the error case, because `Ok(())` carries
+nothing. `unwrap` or `?` would stop the whole server because of one bad client, so I log the
+error and go on to the next one."
+
+### Q27. Can `match` replace `if let` / `if else`? (2026-12-10)
+
+**`if let`: always yes.** `if let PATTERN = value { A } else { B }` is shorthand for
+`match value { PATTERN => A, _ => B }`. Anything you write with `if let` you can write with `match`;
+`if let` just saves the empty or catch-all arm.
+
+**Plain `if cond { A } else { B }`: also possible, but not worth it.** `cond` is a `bool`, and
+`match cond { true => A, false => B }` compiles and does the same thing. It is longer and says
+nothing extra, so use `if` for yes/no conditions.
+
+**When `match` is the better tool:**
+- Several variants or values, each with its own code (`Command::Add`, `Take`, `Confirm`: step 18).
+- Every arm needs the data inside the variant (`Ok(n)` and `Err(e)`, Q26).
+- You want the compiler to check you covered every case. A `match` must be **exhaustive**: a
+  missing variant is a compile error (E0004). `if let` skips this check, which is also why it
+  suits "I only care about one case".
+- Ranges and guards: `n if n > 5 => ..`, `1..=3 => ..`.
+
+**Catch-all arm:** `_ => ..` matches everything left over. It silences the exhaustiveness
+check, so adding a new variant later won't warn you. Prefer naming the variants when you can.
+
+**For the 1-1:** "`if let` is a `match` with one arm and a catch-all. I use `match` when several
+cases need code or need the inner values, and the compiler checks I handled all of them."
 
 ## Strings and lifetimes
 
@@ -535,3 +786,52 @@ because `parse<u64>()` would read as the comparison operators `<` and `>`. In ty
 **For the 1-1:** "`parse::<u64>()` reads the text as a `u64`. The type goes in angle brackets because
 it's a type argument, not a value. It returns a `Result` since the text may not be a number, and I
 `match` on it to build the command or my own error message."
+
+## Stretch: storage and several queues
+
+### Q20. Do several queues need multithreading? (2026-12-11)
+
+**No. Several *clients* need it; several queues don't.** One thread can hold a
+`HashMap<String, Queue>`. `take emails` looks up the `emails` queue, runs, and the next command
+runs after it. Each command takes microseconds, so in practice every queue is served "at the same
+time".
+
+**Threads are needed when several programs stay connected at once.** Our server serves one client
+until it disconnects (D15), so a worker that stays connected blocks everyone else, even with just
+one queue. That's what threads fix: one thread per connection.
+
+**For the 1-1:** "Queues are data and connections are work. More queues just means a `HashMap`.
+More connections at once means threads."
+
+### Q21. Besides JSON, how else can a job be stored in a file? (2026-12-11)
+
+Three options for the std library only:
+1. **`key=value`, one per line** (chosen). Read with `.lines()` + `split_once('=')`. It splits at
+   the first `=` only, so an `=` in the payload is fine.
+2. **One line, space-separated**, like `jobs.log`: `7 1 1765459200 - send email`. Compact but hard to read.
+3. **Hand-written JSON**. Everyone knows it, but `"` and `\` inside a payload must be escaped, and
+   reading it back needs a parser that walks the text character by character.
+
+**Why no escaping is needed for 1:** a payload arrives as one TCP line, so it can never contain a
+newline. Escaping exists for characters that would break the format, and in `key=value` the only
+such character is `\n`, which can't appear.
+
+**For the 1-1:** "A format needs escaping only if the data can contain the separator. Our separator
+is the newline, and a payload is one line, so it never does."
+
+### Q22. What format is a `.job` file, and how is it created? (2026-12-11)
+
+**Plain text; `.job` is a name we chose.** On Linux a file's ending is only part of its name, and
+nothing reads it. Inside are the `key=value` lines (Q21). We use `.job` so startup can tell job
+files from leftover `*.tmp` files, and so `ls taken/` reads as "these jobs are taken".
+
+**How one is created (e.g. `add`, job 7):**
+1. Build the text in a `String` (`format!`, `push_str`), one `key=value` per line.
+2. Write it to `waiting/7.tmp`: `File::create`, `write_all`, `sync_all()`.
+3. `fs::rename("waiting/7.tmp", "waiting/7.job")`. The job exists from this moment.
+
+**Why the `.tmp` step:** a rename is all-or-nothing, but writing isn't. A crash during the write
+leaves only a broken `.tmp`, which startup deletes, so a `.job` file is never half-written.
+
+**For the 1-1:** "`.job` is just a name I chose. The file is plain text, one `key=value` per line. I write
+it as `.tmp` first and rename it, so a `.job` file is never half-written."

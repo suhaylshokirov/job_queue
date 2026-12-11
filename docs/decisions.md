@@ -351,6 +351,36 @@ Step 27 checks the brief's promise, "kill it, restart it, nothing is lost", at t
 - **Why a separate script and not part of `try.sh`:** `try.sh` takes 12 seconds because of the time limit and starts one server; this one starts four and kills three. Keeping them apart means either can run alone. The few helper functions are copied, not shared: two small scripts do not need a library.
 - **Not covered:** the power cut. `sync_all` (D43) is what protects against it, and it cannot be tested without pulling the plug. `kill -9` only proves that what was written reaches the next start, since the operating system keeps the written bytes even when the process dies.
 
+### D47. Jobs are stored as one file each, in a folder per state; this replaces `jobs.log`. (Decided, 2026-12-11)
+`logs/queue/{waiting,taken,done,dead}/<id>.job`, relative to the folder the server starts in. Full design: `docs/superpowers/specs/2026-12-11-folder-storage-design.md`.
+- **Why:** the mentors found one log of every change hard to read, and impossible to split once there are several queues. With folders, `ls` shows the queue's state and `cat` shows a job's story.
+- `queue.rs` still records `Change`s (D41). `storage.rs` turns each one into a file move instead of a log line.
+- When Part 5 is built, this replaces D17, D18, D44 and D45. D21's "refuse a damaged file" stays, now for a damaged `.job` file.
+- **Rejected:** keeping `jobs.log` and writing the folders too (two records that can disagree after a crash); no queue in memory, reading the folders on every command (throws away `queue.rs`).
+
+### D48. A `.job` file is plain text, one `key=value` per line. (Decided, 2026-12-11)
+Keys, always in this order: `id`, `payload`, `tries`, `created`, `queued`, `taken`, `confirmed`. Read with `.lines()` + `split_once('=')`.
+- **No escaping:** a payload arrives as one TCP line, so it never contains a newline (Q21).
+- `queued` = when the job last entered `waiting/`; it is only used to order waiting jobs after a restart. `tries` keeps "dead after 3 tries" true across restarts.
+- A missing key, an unknown key or a number that doesn't parse is an error.
+- **Rejected:** JSON (escaping and a character-by-character parser); one space-separated line (hard to read).
+
+### D49. `Instant` in memory, `SystemTime` in files. (Decided, 2026-12-11)
+Deadlines stay `Instant` (D7). Only `storage.rs` reads `SystemTime` and writes whole seconds since 1970; an empty value means "hasn't happened yet". The queue never sees wall time, so D13 holds.
+- Two jobs queued in the same second are ordered by id after a restart. That's harmless.
+
+### D50. Move first, then update through a `.tmp` file; the folder is the truth. (Decided, 2026-12-11)
+- A move is one `fs::rename`, so a job is always in exactly one folder.
+- An update writes `<id>.tmp`, `sync_all()`s it, and renames it over `<id>.job`. A `.job` file is never half-written.
+- Folders touched by a rename are synced too (`File::open(dir)?.sync_all()`). All of this happens before the reply (D14, D22), and a failed save still stops the server (D43).
+- A crash between the move and the update leaves the job in the right folder with fields one step behind. The worst effect is one extra try.
+- `Dead` records no time. `done/` keeps every finished job forever, for now.
+
+### D51. Startup reads the folders; `Queue::restore` replaces `replay`. (Decided, 2026-12-11)
+1. Create the folders. 2. Delete leftover `*.tmp` files (the folder version of D45). 3. Read every `*.job` file. If a file is broken, its `id=` doesn't match its name, or one id is in two folders, refuse to start and touch nothing (D21). Other files are ignored. 4. Build the queue: waiting sorted by `(queued, id)`, taken jobs with a fresh deadline (D20), dead as-is, `next_id` = the highest id in all four folders + 1 (D6, D23).
+- `restore` takes plain `(id, payload, tries)` tuples, so `Job` and `Taken` stay private (D29, D30).
+- **Rejected:** turning the folders back into a made-up list of `Change`s so `replay` could be kept. Faking the history to bring back `tries` is harder to explain than a short function.
+
 ## Open questions
 
 None right now.

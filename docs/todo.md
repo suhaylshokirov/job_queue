@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 4 are done. Next: pick an optional extra (threads for several clients, or delayed jobs).
+**Now:** Part 5, step 28 (plan being written). Design: [folder storage](superpowers/specs/2026-12-11-folder-storage-design.md).
 
 ---
 
@@ -52,6 +52,12 @@ The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D3
 - [x] 26. Half-written last line: cut it off; any other bad line: refuse to start (D21, D45)
 - [x] 27. Tests: replay gives back the same state; kill the server and restart it
       (`queue.rs` snapshot test, `main.rs` kill-at-any-byte test, `scripts/restart.sh`: D46)
+
+## Part 5: A folder per state (`src/storage.rs`, D47 to D51)
+
+Steps are filled in from the plan.
+
+- [ ] 28. (plan pending)
 
 ## Optional extras
 
