@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 6 are done. Next: Part 7, step 39 (the dirty Netflix CSV). Later: several named queues, threads for several clients.
+**Now:** Parts 1 to 6 are done. Part 7: step 39 is done. Next: step 40 (tables and the one-time loader). Later: several named queues, threads for several clients.
 
 ---
 
@@ -98,12 +98,12 @@ Which task owns which columns:
 | `parse_duration` | `duration_minutes`, `seasons` |
 | `split_genres` | the `title_genres` table |
 
-- [ ] 39. **The dirty CSV** (`data/netflix_titles.csv`, `worker/test_csv.py`)
-  - [ ] Test first: the 10 columns in order (`show_id,type,title,director,country,date_added,release_year,rating,duration,listed_in`),
+- [x] 39. **The dirty CSV** (`data/netflix_titles.csv`, `worker/test_csv.py`)
+  - [x] Test first: the 10 columns in order (`show_id,type,title,director,country,date_added,release_year,rating,duration,listed_in`),
         rows `s1` to `s50`, one country per row, every kind of dirt appears at least once
-  - [ ] Write the 50 rows by hand: real titles, mostly clean, dirty on purpose (`usA`, `'2019`, `90min`, `N/A`…),
+  - [x] Write the 50 rows by hand: real titles, mostly clean, dirty on purpose (`usA`, `'2019`, `90min`, `N/A`…),
         quotes around values with commas, no newlines inside a value
-  - [ ] `python3 -m unittest discover -s worker -v` → 4 tests OK
+  - [x] `python3 -m unittest discover -s worker -v` → 4 tests OK
 - [ ] 40. **Tables and the one-time loader** (`sql/schema.sql`, `worker/db.py`, `worker/load_raw.py`, `worker/test_load.py`)
   - [ ] Once, by hand: `sudo -u postgres createuser --createdb vntrxz`
   - [ ] `.venv` with `psycopg[binary]>=3.1`; `.gitignore` gets `.venv/` and `__pycache__/`

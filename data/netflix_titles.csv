@@ -1,0 +1,51 @@
+show_id,type,title,director,country,date_added,release_year,rating,duration,listed_in
+s1,Movie,Dick Johnson Is Dead,Kirsten Johnson,United States,"September 25, 2021",2020,PG-13,90 min,Documentaries
+s2,TV Show,Blood & Water,,South Africa,"September 24, 2021",2021,N/A,2 Seasons,"International TV Shows, TV Dramas, TV Mysteries"
+s3,TV Show,Squid Game,Hwang Dong-hyuk,South Korea,"September 17, 2021",2021,TV-MA,1 Season,"International TV Shows, TV Dramas, TV Thrillers"
+s4,movie,Okja,Bong Joon Ho,South Korea,2017-06-28,2017,TV-MA,121 min,"Action & Adventure, Dramas, International Movies"
+s5,Movie,Roma,Alfonso Cuarón,Mexico,"December 14, 2018",2018,R,135 min,"Dramas, International Movies"
+s6,MOVIE,The Irishman,Martin Scorsese,US,11/27/2019,2019,R,209 min,Dramas
+s7,Movie, Marriage Story,Noah Baumbach,USA,"December 6, 2019",2019,R,137min,"Dramas, Independent Movies"
+s8,Movie,Bird Box ,Susanne Bier,usA,2018-12-28, 2018 ,R,124 min,"Horror Movies , Thrillers"
+s9,Movie,Extraction,Sam Hargrave,U.S.,"April 24, 2020",2020.0,R,117 MIN,Action & Adventure
+s10,Movie,The Platform,Galder Gaztelu-Urrutia,Spain,"March 20, 2020",2019,TV-MA,94 min,"Horror Movies, International Movies, Thrillers"
+s11,Movie,Klaus,Sergio Pablos,Spain,"November 15, 2019",'2019,PG,96 min,"Children & Family Movies, Comedies"
+s12,Movie,I Lost My Body,Jérémy Clapin,France,"November 29, 2019",2019,TV-MA,81 min,"Dramas, International Movies"
+s13,TV Show,Sacred Games,N/A,india,"July 5, 2018",2019,TV-MA,2 Seasons,"Crime TV Shows, International TV Shows, TV Dramas"
+s14,Movie,Lust Stories,Zoya Akhtar,IND,"June 15, 2018",2018,TV-MA,125 min,"Dramas, Independent Movies, International Movies"
+s15,TV Show,Stranger Things,null,United States,"July 15, 2016",2019,TV-14,3 Seasons,"TV Horror, TV Mysteries, TV Sci-Fi & Fantasy"
+s16,tv show,The Crown,N/A,UK,"November 4, 2016",2020,TV-MA,4 Seasons,"British TV Shows, TV Dramas"
+s17,TV,Black Mirror,,U.K.,"December 28, 2016",2019,TV-MA,5 Seasons,"British TV Shows, International TV Shows, TV Sci-Fi & Fantasy"
+s18,TV Show,Narcos,,Colombia,"August 28, 2015",2017,TV-MA,3 Seasons,"Crime TV Shows, International TV Shows, TV Dramas"
+s19,TV Show,Money Heist,,Spain,"December 20, 2017",2020,TV-MA,4 Seasons,"Crime TV Shows, International TV Shows, Spanish-Language TV Shows"
+s20,TV Show,Dark,,Germany,"December 1, 2017",2020,TV-MA,3 Seasons,"International TV Shows, TV Dramas, TV Sci-Fi & Fantasy"
+s21,TV Show,Lupin,,,"January 8, 2021",2021,TV-MA,2 Seasons,"Crime TV Shows, International TV Shows, TV Dramas"
+s22,TV Show,Bridgerton,,United States,"December 25, 2020",2020,TV-MA,1 Season,"Romantic TV Shows, TV Dramas"
+s23,TV Show,The Queen's Gambit,,United States,"October 23, 2020",2020,TV-MA,1 Season,TV Dramas
+s24,TV Show,Tiger King,Rebecca Chaiklin,USA,"March 20, 2020",2020,TV-MA,1 Season,"Crime TV Shows, Docuseries, Reality TV"
+s25,TV Show,Our Planet,Alastair Fothergill,United Kingdom,"April 5, 2019",2019,TV-G,1 Season,"British TV Shows, Docuseries, Science & Nature TV"
+s26,TV Show,The Witcher,,United States,"December 20, 2019",2019,TV-MA,1 Season,"TV Action & Adventure, TV Dramas, TV Sci-Fi & Fantasy"
+s27,TV Show,Mindhunter,,United States,"October 13, 2017",2019,TV-MA,2 Seasons,"Crime TV Shows, TV Dramas, TV Thrillers"
+s28,TV Show,Ozark,,US,"July 21, 2017",2020,TV-MA,3 Seasons,"Crime TV Shows, TV Dramas, TV Thrillers"
+s29,TV Show,Sex Education,,United Kingdom,"January 11, 2019",2020,TV-MA,2 Seasons,"British TV Shows, International TV Shows, TV Comedies"
+s30,TV Show,Elite,,Spain,"October 5, 2018",2020,TV-MA,3 Seasons,"International TV Shows, Spanish-Language TV Shows, TV Dramas"
+s31,TV Show,Cobra Kai,,US,,2021,TV-14,3 Seasons,"TV Action & Adventure, TV Comedies, TV Dramas"
+s32,TV Show,"Love, Death & Robots",,United States,"March 15, 2019",2021,TV-MA,2 Seasons,"TV Action & Adventure, TV Comedies, TV Sci-Fi & Fantasy"
+s33,Movie,Hasan Minhaj: Homecoming King,Greg Whiteley,US,"May 23, 2017",2017,TV-MA,73 min,Stand-Up Comedy
+s34,Movie,The Social Dilemma,Jeff Orlowski,United States,"September 9, 2020",2020,pg-13,94 min,Documentaries
+s35,Movie,My Octopus Teacher,Pippa Ehrlich,South Africa,"September 7, 2020",2020,G,85 min,"Documentaries, International Movies"
+s36,Movie,Crip Camp,Nicole Newnham,United States,"March 25, 2020",2020,PG-13,108 min,Documentaries
+s37,Movie,Enola Holmes,Harry Bradbeer,United Kingdom,"September 23, 2020",2020,PG-13,123 min,"Action & Adventure, Dramas"
+s38,Movie,To All the Boys I've Loved Before,Susan Johnson,United States,"August 17, 2018",2018,TV-14,99 min,"Comedies, Romantic Movies"
+s39,Movie,The Highwaymen,John Lee Hancock,US,"March 29, 2019",2019,R,132 min,"Dramas, Thrillers"
+s40,Movie,Triple Frontier,J.C. Chandor,United States,"March 6, 2019",2019,R,125 min,Action & Adventure
+s41,Movie,6 Underground,Michael Bay,United States,"December 13, 2019",2019,R,128 min,Action & Adventure
+s42,Movie,Mudbound,Dee Rees,United States,"November 17, 2017",2017,R,134 min,Dramas
+s43,Movie,The Two Popes,Fernando Meirelles,UK,"December 20, 2019",2019,PG-13,126 min,Dramas
+s44,Movie,Atlantics,Mati Diop,France,"November 29, 2019",2019,TV-MA,106 min,"Dramas, International Movies, Romantic Movies"
+s45,Movie,The Mitchells vs. the Machines,Mike Rianda,United States,"April 30, 2021",,PG,114 min,"Children & Family Movies, Comedies"
+s46,Movie,Army of the Dead,Zack Snyder,United States,"May 21, 2021",2021,R,148 min,"Action & Adventure, Horror Movies"
+s47,Movie,Kate,Cédric Nicolas-Troyan,United States,"September 10, 2021",2021,R,,"Action & Adventure, Thrillers"
+s48,Movie,Mank,David Fincher,United States,"December 4, 2020",2020,R,131 min,Dramas
+s49,Movie,The Old Guard,Gina Prince-Bythewood,United States,"July 10, 2020",2020,,125 min,"Action & Adventure, Sci-Fi & Fantasy"
+s50,Movie,Bulbbul,Anvita Dutt,India,"June 24, 2020",unknown,TV-MA,94 min,"Dramas, International Movies, Thrillers"
