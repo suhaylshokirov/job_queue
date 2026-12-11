@@ -27,6 +27,8 @@ fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
         Command::Confirm(id) => {
             if queue.confirm(id) {
                 Reply::Confirmed
+            } else if queue.is_expired(id) {
+                Reply::Error(String::from("that job is expired and is waiting"))
             } else {
                 Reply::Error(String::from("that job is not taken"))
             }
@@ -250,7 +252,7 @@ mod tests {
         // too late: the job already went back to waiting
         assert_eq!(
             execute(Command::Confirm(1), &mut queue, later),
-            Reply::Error(String::from("that job is not taken"))
+            Reply::Error(String::from("that job is expired and is waiting"))
         );
     }
 

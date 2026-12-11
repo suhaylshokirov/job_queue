@@ -121,6 +121,12 @@ impl Queue {
         }
     }
 
+    // A waiting job with tries > 0 was handed out before, so it can only be back
+    // because its time ran out (D60).
+    pub fn is_expired(&self, job_id: u64) -> bool {
+        self.waiting.iter().any(|job| job.id == job_id && job.tries > 0)
+    }
+
     pub fn expire(&mut self, now: Instant) {
         let mut expired = Vec::new();
 
@@ -251,6 +257,30 @@ mod tests {
 
         assert!(queue.confirm(id));
         assert!(!queue.confirm(id));
+    }
+
+    #[test]
+    fn check_an_expired_job_is_expired() {
+        let mut queue = Queue::new();
+        let now = Instant::now();
+
+        queue.add(String::from("slow job"));
+        queue.take(now);
+        queue.expire(now + TIME_LIMIT); // back in waiting with tries = 1
+
+        assert!(!queue.confirm(1)); // too late: it is not in taken any more
+        assert!(queue.is_expired(1));
+        assert_eq!(queue.waiting[0].id, 1); // still waiting: the confirm changed nothing
+    }
+
+    #[test]
+    fn check_a_job_never_taken_is_not_expired() {
+        let mut queue = Queue::new();
+
+        queue.add(String::from("new job")); // waiting, but tries = 0: it never timed out
+
+        assert!(!queue.is_expired(1));
+        assert!(!queue.is_expired(99)); // an ID that doesn't exist
     }
 
     #[test]

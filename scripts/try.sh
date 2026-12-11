@@ -77,6 +77,7 @@ connect
 check "take" "job 3 later"
 echo "  (waiting ${TIME_LIMIT}s without confirming job 3...)"
 sleep $((TIME_LIMIT + 1))
+check "confirm 3" "error, reason: that job is expired and is waiting"   # too late: back in waiting
 check "take" "job 3 later"    # time limit passed: back in waiting, handed out again (tries = 2)
 sleep $((TIME_LIMIT + 1))
 check "take" "job 3 later"    # tries = 3

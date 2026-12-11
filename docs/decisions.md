@@ -226,7 +226,8 @@ The mentors leave the command text to us, so we chose it. Case-sensitive, one co
 | `take` | `job <id> <payload>` | A job was waiting. |
 | `take` | `empty` | Nothing is waiting. |
 | `confirm <id>` | `confirmed!` | The job was taken and is now done. |
-| `confirm <id>` | `error, reason: not taken` | Unknown ID, already confirmed, or timed out. |
+| `confirm <id>` | `error, reason: that job is not taken` | Unknown ID, already confirmed, never taken, or dead. |
+| `confirm <id>` | `error, reason: that job is expired and is waiting` | Its time limit ran out and it is back in `waiting` (D60). |
 | anything else | `error, reason: <reason>` | Unknown command, empty payload, missing or non-numeric ID, extra text after `take`. |
 
 - Every reply is one line and starts with a word that says what kind it is (`ok`, `job`, `empty`, `confirmed`, `error`).
@@ -409,6 +410,14 @@ Design: `docs/superpowers/specs/2026-12-11-event-log-design.md`.
 - **Why:** the manual crash test was too much typing. The user knew `make` from Django projects, and it's already installed. It's a tool for running things, not a crate, so the std-only rule still holds.
 - `server` runs `./target/debug/job_queue` directly, not `cargo run`, so `crash` kills the server itself. After a crash, make prints `*** ... Killed`; that's expected.
 - **Rejected:** more `scripts/*.sh` (no single list of what exists); `just` (has to be installed); cargo aliases (they can only run cargo commands).
+
+### D60. A late `confirm` says the job expired, not "not taken". (Decided, 2026-12-11)
+`confirm` stays as it was and still returns `bool`. A new `pub fn is_expired(&self, id) -> bool` looks in `waiting`: a job there with `tries > 0` was handed out before, so it can only be back because its time ran out. When `confirm` returns `false`, `execute` asks `is_expired` and replies `error, reason: that job is expired and is waiting` if it says yes. The confirm is still rejected and nothing changes (D33): the job may already be with another worker.
+- **Why:** a worker that was too slow should learn why its confirm failed. "Not taken" sounded as if the ID was wrong.
+- **Why a second method and not the text:** the queue never sees text (D13, D33); `main` picks the words. `is_expired` only reads (`&self`), so `confirm` didn't have to change.
+- **Rejected:** an `expired: bool` field on `Taken`: `expire` drops the `Taken` when it moves the job back, so the flag is gone before the late confirm arrives. A flag on `Job`: it would only repeat what `tries > 0` already says, and `storage` would have to save it. A `ConfirmOutcome` enum returned by `confirm`: works, but the user preferred keeping `confirm` as it was.
+- **Why `tries > 0`:** a job that was only added is also in `waiting`, but it never timed out, so it still gets "not taken".
+- **Not covered:** a job that expired and was taken again is in `taken`, so a late confirm from the first worker succeeds (at-least-once, D2). A job that went to `dead` still gets "not taken".
 
 ## Open questions
 
