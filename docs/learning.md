@@ -953,3 +953,23 @@ worker knows how to do it.
 
 **For the 1-1:** "A queue turns 'do it now, here' into 'it will be done, somewhere, even if
 something crashes'. The function is the same; what changes is when, where, and how many tries."
+
+### Q28. Why are the times in the job files such long numbers? (2026-12-11)
+
+**They are Unix time: whole seconds since 1 January 1970, 00:00 UTC.** About 57 years have
+passed since then, so the number is around 1.8 billion. `created=1796990009` is
+Fri Dec 11 16:53:29 2026; read one by hand with `date -d @1796990009`.
+
+**Where it comes from:** `storage::now_secs()` does
+`SystemTime::now().duration_since(UNIX_EPOCH)` and keeps `.as_secs()` as a `u64`.
+`duration_since` returns a `Result` because the clock could be set before 1970; then we save 0.
+
+**Why this format (D49):**
+- **Easy to subtract:** `confirmed - taken` is how long the worker took.
+- **Survives a restart:** it is the computer's real clock. The deadlines in `queue.rs` use
+  `Instant`, which only means something inside one running process, so it can't be saved. That's
+  why taken jobs get a fresh deadline after a restart (D20).
+- **Nothing to parse:** no time zones, no date format. std can't format dates, and we use no crates.
+
+**For the 1-1:** "`SystemTime` is the wall clock and can be saved; `Instant` only measures time
+inside one run, and never goes backwards."
