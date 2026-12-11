@@ -47,7 +47,7 @@ others. `protocol`, `queue` and `storage` never call each other.
 | `main.rs` | Opens the queue folder, rebuilds the queue, listens on the TCP port, handles one connection at a time, and for each line: parse → run → save → reply | Contains queue rules or text formats |
 | `protocol.rs` | Turns a text line into a `Command` (add with payload, take, confirm with ID) or an error; turns a `Reply` into a text line | Touches the queue, the network or files |
 | `queue.rs` | The three trays from [diagram 2](02-data-in-memory.md): add, take, confirm, and moving expired jobs. Reports **what changed** | Touches the network, files, or reads the clock itself |
-| `storage.rs` | Moves a job's `.job` file between `waiting/`, `taken/`, `done/` and `dead/` for each change; at startup, reads the folders back so `main` can rebuild the queue | Knows about clients or commands |
+| `storage.rs` | Moves a job's `job_<id>.log` file between `waiting/`, `taken/`, `done/` and `dead/` for each change; at startup, reads the folders back so `main` can rebuild the queue | Knows about clients or commands |
 
 The queue gets the current time passed in (`now`) instead of reading the clock. That lets your
 tests say "pretend 31 seconds passed" instead of actually waiting 31 seconds.
@@ -68,7 +68,7 @@ not be sent until the change would survive a crash.
 
 ## Startup
 
-1. `storage` reads every `.job` file in `logs/queue/` and deletes leftover `.tmp` files.
+1. `storage` reads every `job_<id>.log` file in `logs/queue/` and deletes leftover `job_<id>.tmp` files.
 2. `main` hands the jobs to `Queue::restore`, ending in the same state as before the shutdown.
 3. Only then does `main` start listening on the TCP port.
 

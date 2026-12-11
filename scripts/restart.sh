@@ -61,7 +61,7 @@ check_true() {
 }
 
 QUEUE=$WORKDIR/logs/queue
-done_job_has_a_confirmed_time() { grep -qE '^confirmed=[0-9]+$' "$QUEUE/done/1.job"; }
+done_job_has_a_confirmed_time() { grep -qE '^confirmed=[0-9]+$' "$QUEUE/done/job_1.log"; }
 
 echo "before the kill"
 start_server
@@ -72,10 +72,10 @@ check "take" "job 1 resize cat.png"
 check "confirm 1" "confirmed!"
 check "take" "job 2 send email to bob"      # taken, never confirmed
 kill_server
-check_true "job 1 is in done/" [ -f "$QUEUE/done/1.job" ]
+check_true "job 1 is in done/" [ -f "$QUEUE/done/job_1.log" ]
 check_true "with the time it was confirmed" done_job_has_a_confirmed_time
-check_true "job 2 is in taken/" [ -f "$QUEUE/taken/2.job" ]
-check_true "job 3 is in waiting/" [ -f "$QUEUE/waiting/3.job" ]
+check_true "job 2 is in taken/" [ -f "$QUEUE/taken/job_2.log" ]
+check_true "job 3 is in waiting/" [ -f "$QUEUE/waiting/job_3.log" ]
 
 echo "after the first kill -9"
 start_server
@@ -86,15 +86,15 @@ check "add write tests" "ok 4"              # IDs keep going up: 1 is not handed
 kill_server
 
 echo "a kill in the middle of writing a file"
-printf 'id=9\npay' > "$QUEUE/waiting/9.tmp"   # what a kill during a write leaves behind
+printf 'id=9\npay' > "$QUEUE/waiting/job_9.tmp"   # what a kill during a write leaves behind
 start_server
 check "take" "job 4 write tests"            # job 9 never existed: its client got no reply
 check "add after the cut" "ok 5"            # the next ID is not 10
-check_true "the leftover 9.tmp is gone" [ ! -e "$QUEUE/waiting/9.tmp" ]
+check_true "the leftover job_9.tmp is gone" [ ! -e "$QUEUE/waiting/job_9.tmp" ]
 kill_server
 
 echo "a damaged job file is refused"
-printf 'bogus\n' > "$QUEUE/waiting/6.job"
+printf 'bogus\n' > "$QUEUE/waiting/job_6.log"
 (cd "$WORKDIR" && "$SERVER" 2>"$WORKDIR/refuse.err")
 status=$?
 check_true "the server exits with code 1 instead of starting" [ "$status" -eq 1 ]

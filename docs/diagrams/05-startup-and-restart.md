@@ -12,13 +12,13 @@ D47 to D51.)
 
 ```
 logs/queue/
-  waiting/   3.job  5.job     ← in line, waiting for a worker
-  taken/     2.job            ← a worker has it; deadline running
-  done/      1.job            ← confirmed; kept forever, for now
-  dead/      4.job            ← ran out of tries
+  waiting/   job_3.log  job_5.log   ← in line, waiting for a worker
+  taken/     job_2.log              ← a worker has it; deadline running
+  done/      job_1.log              ← confirmed; kept forever, for now
+  dead/      job_4.log              ← ran out of tries
 ```
 
-Each job is **one plain-text file**, `<id>.job`, in the folder for its state. One
+Each job is **one plain-text file**, `job_<id>.log` (D53), in the folder for its state. One
 `key=value` per line (D48):
 
 ```
@@ -47,8 +47,8 @@ order after a restart.
 
 **Move first, then update; the folder is the truth (D50).**
 - A move is one `fs::rename`: all-or-nothing, so a job is always in exactly one folder.
-- An update never edits the file in place. It writes the new text to `<id>.tmp`, syncs it,
-  and renames it over `<id>.job`. A `.job` file is never half-written.
+- An update never edits the file in place. It writes the new text to `job_<id>.tmp`, syncs it,
+  and renames it over `job_<id>.log`. A job file is never half-written.
 - After a rename, the folder is synced too, so a power cut can't undo the rename.
 
 ## Startup
@@ -64,13 +64,13 @@ order after a restart.
                     │
                     ▼
      ┌─────────────────────────────┐
-     │ read every *.job file       │──── broken file, wrong id,
+     │ read every job_*.log file   │──── broken file, wrong id,
      └──────────────┬──────────────┘     same job in two folders?
                     │                    ──► refuse to start,
                     │                        touch nothing
                     ▼
      ┌─────────────────────────────┐
-     │ delete leftover *.tmp files │
+     │ delete leftover job_*.tmp   │
      └──────────────┬──────────────┘
                     │
                     ▼

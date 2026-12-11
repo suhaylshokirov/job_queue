@@ -835,3 +835,121 @@ leaves only a broken `.tmp`, which startup deletes, so a `.job` file is never ha
 
 **For the 1-1:** "`.job` is just a name I chose. The file is plain text, one `key=value` per line. I write
 it as `.tmp` first and rename it, so a `.job` file is never half-written."
+
+**Update (step 34, D53):** the files are now named `job_<id>.log`, and temp files `job_<id>.tmp`.
+Same text inside; only the name changed.
+
+### Q23. How does the folder storage work, start to finish? (2026-12-11)
+
+**The idea:** a job's state is the folder its file is in. A change to a job is a file moving
+between `waiting/`, `taken/`, `done/` and `dead/`.
+
+**One command:** `queue.rs` changes memory and records `Change`s. `storage.rs` turns each one
+into a move (one `fs::rename`), then an update (write `<id>.tmp`, `sync_all`, rename over
+`<id>.job`, sync the folder). Only then does `main` reply.
+
+**A crash:** a half-written `.tmp` is deleted at startup. A move without its update leaves the
+job in the right folder with fields one step behind. Nothing that got a reply is lost.
+
+**Startup:** read every `.job` file, refuse anything broken, delete `.tmp` files, sort
+`waiting` by `(queued, id)`, give taken jobs a fresh deadline, `next_id` = highest id + 1.
+
+**Drawing:** four folders in a row with labelled arrows (the job's life); a zoom-in on one
+arrow (move, then tmp + rename); the startup flow. See diagram 05.
+
+**For the 1-1:** "The folder is the state, the file is the job's story. Every change is a rename,
+and a rename can't half-happen. So a crash leaves either the old state or the new one."
+
+### Q24. What else could we have done instead of one `<id>.job` file per job? (2026-12-11)
+
+**Other names for the same file:**
+- `7` or `7.txt`: works the same, but startup can't tell job files from other files.
+- `000007.job` (zero-padded): `ls` lists jobs in id order (`10.job` otherwise sorts before `2.job`).
+- `1765459200-7.job` (time first, like Maildir): the name gives the line order, so no `queued=` is
+  needed. Cost: `confirm 7` can't find `taken/7.job` directly; it has to search the folder.
+
+**Other layouts:**
+- **One file per job, state as a field** (`state=taken`), all in one folder: every change is one
+  tmp + rename, with no move-then-update window. Cost: `ls` no longer shows the state.
+- **One file per state** (`waiting.txt`, `taken.txt`): a move rewrites two files, and two
+  separate writes can't be made all-or-nothing together.
+- **A snapshot**: after every command, write the whole queue to `state.txt` through tmp + rename.
+  Simple and atomic, but it rewrites everything on every command, and per-job history is gone.
+- **Keep the log, one per queue** (`logs/emails/jobs.log`): the smallest change that answers
+  "which queue?", but still hard to read.
+- **Log + snapshot** (what databases and Redis do): fast appends, a snapshot now and then so
+  startup doesn't replay forever. Two mechanisms to explain.
+- **Binary records / a database**: unreadable, or not std-only.
+
+**Why `<id>.job` in a folder per state:** every command finds its file by id in one step,
+`ls` shows the state, and each step is a rename. It's close to Maildir (`tmp/`, `new/`, `cur/`),
+the mail format that has used rename-between-folders since the 1990s.
+
+**For the 1-1:** "I name files by id because every command names a job by id: `confirm 7`
+goes straight to `taken/7.job`. The order of the line is a field, not the name."
+
+### Q25. With several queues, how are job ids given out? (2026-12-11)
+
+**Option 1: one counter per queue.** Each queue starts at 1, so a job is known by
+(queue, id): `confirm emails 1`. This is how GitHub numbers issues: every repo has an issue #1.
+`Queue` keeps its own `next_id`, so `queue.rs` doesn't change. Cost: every command, `confirm`
+included, must name the queue, and the same id means different jobs in different queues.
+
+**Option 2: one counter for the whole server.** Ids are unique everywhere: emails gets 1, 3, 4
+and images gets 2, 5. `confirm 7` still works without a queue name, because job 7 is in only one
+queue. Startup: `next_id` = highest id in *all* queue folders + 1. Cost: `next_id` moves out of
+`Queue` into whatever holds all the queues, so `add` gets the id from outside.
+
+**Not worth it:** text ids like `emails-1` (u64 changes to String everywhere), random ids (no
+UUID in std, and they're hard to read).
+
+**Either way:** a queue name becomes a folder name, so allow only letters, digits, `_` and `-`.
+Otherwise `add ../../home x` would write outside `logs/`.
+
+**For the 1-1:** "An id has to be unique within whatever you use to look the job up. If
+`confirm` names only the id, the ids must be unique across the whole server."
+
+### Q26. Can a queue be called anything? What are real queues used for? (2026-12-11)
+
+**Almost anything.** A queue name is a label that the program adding jobs and the workers taking
+them agree on. It names a *kind of work*. Only the characters are limited (letters, digits, `_`,
+`-`), because the name becomes a folder (Q25).
+
+**Real examples:** `password_reset`, `welcome_email`, `sms`, `push_notifications`;
+`thumbnails`, `video_transcode`, `pdf_invoices`, `csv_export`; `payments`, `refunds`,
+`shipping`, `fraud_check`; `webhooks` (calling other companies' servers, which often fail, so
+retries matter); `search_index`, `analytics_events`, `nightly_report`, `cleanup`; CI builds,
+deploys, backups, ML training; printers (the original "print queue"). Some teams name queues by
+priority instead: `critical`, `default`, `low`.
+
+**Why several queues and not one:** so a slow job doesn't hold up a fast one (a 10-minute video
+blocks a password-reset email that should take one second); so different workers can serve
+different queues (video on a big machine, emails on a small one); and so each kind of work can
+have its own priority and retry rules.
+
+**For the 1-1:** "Separate queues exist so slow work can't block fast work, and so each kind of
+work gets the right workers."
+
+### Q27. Isn't sending an email just a function call? Why a queue? (2026-12-11)
+
+**It is a function call. The queue changes *who* calls it and *when*.** Without a queue, the
+web server calls `send_email()` while the user waits. With a queue, the web server only does
+`add welcome_email bob@x.com` (fast, saved on disk) and replies at once. A separate worker
+program does `take`, calls the same `send_email()`, then `confirm`.
+
+**The payload is a description of the work, not the work:** "send a welcome email to bob". The
+worker knows how to do it.
+
+**What that buys:**
+- **The user doesn't wait** for a slow mail server.
+- **Failures are retried.** Mail server down, worker crashed: no `confirm`, so after the time
+  limit the job goes back to waiting (Part 2), and it survives a restart (Parts 4–5).
+- **Spikes are smoothed out.** 10,000 signups in a minute become 10,000 waiting jobs, and the
+  workers go at their own pace instead of the server opening 10,000 connections at once.
+- **The parts are separate.** The web server doesn't need to know how email works, and you can
+  add more workers without touching it.
+
+**When a plain function call is fine:** it's fast, it can't really fail, and nobody waits for it.
+
+**For the 1-1:** "A queue turns 'do it now, here' into 'it will be done, somewhere, even if
+something crashes'. The function is the same; what changes is when, where, and how many tries."

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// One job as it is saved in its .job file (D48). Times are whole seconds since 1970 (D49);
+// One job as it is saved in its job_<id>.log file (D48, D53). Times are whole seconds since 1970 (D49);
 // `None` means "hasn't happened yet" and is written as an empty value.
 #[derive(Debug, PartialEq)]
 struct SavedJob {
@@ -18,7 +18,7 @@ struct SavedJob {
     confirmed: Option<u64>,
 }
 
-// The text of a .job file: one `key=value` per line, always in this order (D48).
+// The text of a job file: one `key=value` per line, always in this order (D48).
 fn to_text(job: &SavedJob) -> String {
     format!(
         "id={}\npayload={}\ntries={}\ncreated={}\nqueued={}\ntaken={}\nconfirmed={}\n",
@@ -100,21 +100,31 @@ fn parse_time(key: &str, value: &str) -> Result<Option<u64>, String> {
     }
 }
 
-// Saves a job as <dir>/<id>.job without ever leaving a half-written .job file (D50).
-// The text goes to <id>.tmp first and reaches the disk; only then is it renamed to <id>.job.
-// A rename is all-or-nothing, so <id>.job is always the old version or the new one.
+// The name of job <id>'s file, e.g. job_7.log (D53).
+fn file_name(id: u64) -> String {
+    format!("job_{}.log", id)
+}
+
+// Where job <id>'s new text is written before it is renamed into place, e.g. job_7.tmp (D50).
+fn tmp_name(id: u64) -> String {
+    format!("job_{}.tmp", id)
+}
+
+// Saves a job as <dir>/job_<id>.log without ever leaving a half-written job file (D50).
+// The text goes to job_<id>.tmp first and reaches the disk; only then is it renamed.
+// A rename is all-or-nothing, so job_<id>.log is always the old version or the new one.
 fn write_job(dir: &Path, job: &SavedJob) -> io::Result<()> {
-    let tmp_path = dir.join(format!("{}.tmp", job.id));
+    let tmp_path = dir.join(tmp_name(job.id));
 
     let mut file = File::create(&tmp_path)?;
     file.write_all(to_text(job).as_bytes())?;
-    file.sync_all()?; // the text is on the disk before any .job name points at it
+    file.sync_all()?; // the text is on the disk before the job's name points at it
 
-    fs::rename(&tmp_path, dir.join(format!("{}.job", job.id)))?;
+    fs::rename(&tmp_path, dir.join(file_name(job.id)))?;
     sync_dir(dir) // and the rename itself is on the disk too
 }
 
-// Reads one .job file. A file that doesn't parse is an InvalidData error naming the file.
+// Reads one job file. A file that doesn't parse is an InvalidData error naming the file.
 fn read_job(path: &Path) -> io::Result<SavedJob> {
     let text = fs::read_to_string(path)?;
 
@@ -129,7 +139,7 @@ fn read_job(path: &Path) -> io::Result<SavedJob> {
 // Moves job <id> from one state folder to another, e.g. waiting/ to taken/ (D50).
 // One rename, so the job is always in exactly one folder, never two and never none.
 fn move_job(from: &Path, to: &Path, id: u64) -> io::Result<()> {
-    let name = format!("{}.job", id);
+    let name = file_name(id);
     fs::rename(from.join(&name), to.join(&name))?;
 
     // both folders changed: one lost a file, the other gained one
@@ -215,7 +225,7 @@ impl Storage {
     // Moves job <id> from one state folder to another and reads what its file holds.
     fn move_and_read(&self, id: u64, from: &str, to: &str) -> io::Result<SavedJob> {
         move_job(&self.folder(from), &self.folder(to), id)?;
-        read_job(&self.folder(to).join(format!("{}.job", id)))
+        read_job(&self.folder(to).join(file_name(id)))
     }
 }
 
@@ -275,14 +285,17 @@ pub fn load(dir: &str) -> io::Result<Loaded> {
     })
 }
 
-// Reads every <id>.job file in one folder. Any other file (a README...) isn't ours: skip it.
+// Reads every job_<id>.log file in one folder. Any other file (a README, server.log...)
+// isn't ours: skip it.
 fn read_folder(folder: &Path) -> io::Result<Vec<SavedJob>> {
     let mut jobs = Vec::new();
 
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let Some(id_text) = name.strip_suffix(".job") else {
+        // "job_7.log" -> "7"; a name without both parts isn't a job file
+        let Some(id_text) = name.strip_prefix("job_").and_then(|rest| rest.strip_suffix(".log"))
+        else {
             continue;
         };
 
@@ -302,10 +315,12 @@ fn read_folder(folder: &Path) -> io::Result<Vec<SavedJob>> {
     Ok(jobs)
 }
 
+// Deletes every job_<id>.tmp left in one folder; other files aren't ours.
 fn delete_tmp_files(folder: &Path) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
-        if path.to_string_lossy().ends_with(".tmp") {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if name.starts_with("job_") && name.ends_with(".tmp") {
             fs::remove_file(&path)?;
         }
     }
@@ -342,7 +357,7 @@ pub fn temp_dir(name: &str) -> String {
 mod tests {
     use super::*;
 
-    // ----- the .job file format (D48) -----
+    // ----- the job file format (D48) -----
 
     fn sample() -> SavedJob {
         SavedJob {
@@ -396,7 +411,7 @@ mod tests {
 
         write_job(&dir, &sample()).unwrap();
 
-        assert_eq!(read_job(&dir.join("7.job")).unwrap(), sample());
+        assert_eq!(read_job(&dir.join("job_7.log")).unwrap(), sample());
     }
 
     #[test]
@@ -405,7 +420,7 @@ mod tests {
 
         write_job(&dir, &sample()).unwrap();
 
-        assert!(!dir.join("7.tmp").exists());
+        assert!(!dir.join("job_7.tmp").exists());
     }
 
     #[test]
@@ -417,7 +432,7 @@ mod tests {
 
         write_job(&dir, &job).unwrap();
 
-        assert_eq!(read_job(&dir.join("7.job")).unwrap().tries, 2);
+        assert_eq!(read_job(&dir.join("job_7.log")).unwrap().tries, 2);
     }
 
     #[test]
@@ -431,26 +446,26 @@ mod tests {
 
         move_job(&from, &to, 7).unwrap();
 
-        assert!(!from.join("7.job").exists());
-        assert_eq!(read_job(&to.join("7.job")).unwrap(), sample());
+        assert!(!from.join("job_7.log").exists());
+        assert_eq!(read_job(&to.join("job_7.log")).unwrap(), sample());
     }
 
     #[test]
     fn check_read_job_names_the_broken_file() {
         let dir = PathBuf::from(temp_dir("broken"));
-        fs::write(dir.join("7.job"), "id=7\n").unwrap();
+        fs::write(dir.join("job_7.log"), "id=7\n").unwrap();
 
-        let error = read_job(&dir.join("7.job")).unwrap_err();
+        let error = read_job(&dir.join("job_7.log")).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("7.job"), "got: {error}");
+        assert!(error.to_string().contains("job_7.log"), "got: {error}");
     }
 
     // ----- Storage: each change moves a job file (D47, D50) -----
 
-    // Reads <dir>/<folder>/<id>.job, so tests can check where a job is and what it holds.
+    // Reads <dir>/<folder>/job_<id>.log, so tests can check where a job is and what it holds.
     fn job_in(dir: &str, folder: &str, id: u64) -> SavedJob {
-        read_job(&Path::new(dir).join(folder).join(format!("{}.job", id))).unwrap()
+        read_job(&Path::new(dir).join(folder).join(format!("job_{}.log", id))).unwrap()
     }
 
     fn is_empty(dir: &str, folder: &str) -> bool {
@@ -574,12 +589,12 @@ mod tests {
 
     // ----- load: reading the folders back at startup (D51) -----
 
-    // Writes a .job file by hand, the way a crash or a person might have left it.
+    // Writes a job file by hand, the way a crash or a person might have left it.
     fn put(dir: &str, folder: &str, id: u64, queued: u64) {
         let job = SavedJob { id, queued, ..sample() };
         let folder = Path::new(dir).join(folder);
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(format!("{}.job", id)), to_text(&job)).unwrap();
+        fs::write(folder.join(format!("job_{}.log", id)), to_text(&job)).unwrap();
     }
 
     fn ids(jobs: &[(u64, String, u32)]) -> Vec<u64> {
@@ -647,7 +662,7 @@ mod tests {
     fn check_load_deletes_leftover_tmp_files() {
         let dir = temp_dir("load_tmp");
         Storage::open(&dir).unwrap();
-        let tmp = Path::new(&dir).join("waiting/4.tmp");
+        let tmp = Path::new(&dir).join("waiting/job_4.tmp");
         fs::write(&tmp, "id=4\npay").unwrap(); // killed in the middle of writing it
 
         let loaded = load(&dir).unwrap();
@@ -662,9 +677,10 @@ mod tests {
         let dir = temp_dir("load_names");
         Storage::open(&dir).unwrap();
         fs::write(Path::new(&dir).join("waiting/README"), "notes").unwrap();
+        fs::write(Path::new(&dir).join("waiting/server.log"), "notes").unwrap(); // not job_
         assert!(load(&dir).is_ok());
 
-        fs::write(Path::new(&dir).join("waiting/abc.job"), "").unwrap();
+        fs::write(Path::new(&dir).join("waiting/job_abc.log"), "").unwrap();
         let error = load(&dir).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
@@ -673,13 +689,13 @@ mod tests {
     fn check_load_refuses_a_broken_file_and_touches_nothing() {
         let dir = temp_dir("load_broken");
         Storage::open(&dir).unwrap();
-        fs::write(Path::new(&dir).join("waiting/1.job"), "id=1\n").unwrap();
-        let tmp = Path::new(&dir).join("waiting/2.tmp");
+        fs::write(Path::new(&dir).join("waiting/job_1.log"), "id=1\n").unwrap();
+        let tmp = Path::new(&dir).join("waiting/job_2.tmp");
         fs::write(&tmp, "id=2").unwrap();
 
         let error = load(&dir).err().unwrap();
 
-        assert!(error.to_string().contains("1.job"), "got: {error}");
+        assert!(error.to_string().contains("job_1.log"), "got: {error}");
         assert!(tmp.exists()); // a person may want to look at everything as it was
     }
 
@@ -688,10 +704,10 @@ mod tests {
         let dir = temp_dir("load_wrong_id");
         put(&dir, "waiting", 4, 1);
         fs::rename(
-            Path::new(&dir).join("waiting/4.job"),
-            Path::new(&dir).join("waiting/3.job"),
+            Path::new(&dir).join("waiting/job_4.log"),
+            Path::new(&dir).join("waiting/job_3.log"),
         )
-        .unwrap(); // 3.job now says id=4
+        .unwrap(); // job_3.log now says id=4
 
         assert!(load(&dir).is_err());
     }

@@ -389,6 +389,13 @@ This replaces D46: same three levels, for the folders instead of `jobs.log`.
 - `storage.rs` tests each piece (`.job` format, write through `.tmp`, moves, `load` refusing broken files, wrong ids and a job in two folders) in its own temp folder from `temp_dir(name)`.
 - **Not covered:** the power cut, as in D46. The folder syncs (D50) protect against it, but only pulling the plug would prove it.
 
+### D53. Job files are named `job_<id>.log`, temp files `job_<id>.tmp`. (Decided, 2026-12-11)
+Replaces the `<id>.job` / `<id>.tmp` names of D47, D50 and D51; nothing else changes (same `key=value` text, D48).
+- **Why:** the user's choice. The file is a job's log, its story from created to confirmed, and `job_7.log` reads as that.
+- Two private helpers in `storage.rs`, `file_name(id)` and `tmp_name(id)`, are the only places the names are spelled out.
+- **Startup:** only names that start with `job_` and end in `.log` are job files. `job_abc.log` is refused (D51); anything else, like `server.log` or a `README`, is ignored. Only `job_*.tmp` files are deleted; other `.tmp` files aren't ours.
+- **No migration:** files with the old `<id>.job` names are ignored. Part 5 was only just finished, so there was no real data to carry over.
+
 ## Open questions
 
 None right now.

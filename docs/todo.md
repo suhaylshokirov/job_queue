@@ -55,7 +55,7 @@ The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D3
 
 ## Part 5: A folder per state (`src/storage.rs`, D47 to D51)
 
-Plan: [folder storage plan](superpowers/plans/2026-12-11-folder-storage.md). Layout: `logs/queue/{waiting,taken,done,dead}/<id>.job`.
+Plan: [folder storage plan](superpowers/plans/2026-12-11-folder-storage.md). Layout: `logs/queue/{waiting,taken,done,dead}/job_<id>.log` (named `<id>.job` until step 34).
 
 - [x] 28. The `.job` text format: `SavedJob`, `to_text`, `parse_text` (D48)
 - [x] 29. Write a job through `<id>.tmp` + rename; move a job between folders; sync the folders (D50)
@@ -63,6 +63,7 @@ Plan: [folder storage plan](superpowers/plans/2026-12-11-folder-storage.md). Lay
 - [x] 31. `load` reads the folders back: deletes `.tmp` files, refuses broken files, sorts waiting, finds `next_id` (D51)
 - [x] 32. `Queue::restore` replaces `replay`; startup uses the folders; `jobs.log` code is deleted (D51)
 - [x] 33. `restart.sh` checks the folders after `kill -9`; diagram 05 and decisions updated
+- [x] 34. Job files are named `job_<id>.log` (temp: `job_<id>.tmp`) instead of `<id>.job` (D53)
 
 ## Optional extras
 

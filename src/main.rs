@@ -146,7 +146,7 @@ mod tests {
         talk("add resize cat.png\ntake\nbogus\nconfirm 9\nconfirm 1\n", &mut queue, &mut storage);
 
         let folder = std::path::Path::new(&dir);
-        assert!(folder.join("done/1.job").exists());
+        assert!(folder.join("done/job_1.log").exists());
         assert_eq!(std::fs::read_dir(folder.join("waiting")).unwrap().count(), 0);
         assert_eq!(std::fs::read_dir(folder.join("taken")).unwrap().count(), 0);
     }
@@ -234,7 +234,7 @@ mod tests {
         );
     }
 
-    // Writes one .job file by hand, the way a crash may have left it.
+    // Writes one job file by hand, the way a crash may have left it.
     fn put(dir: &str, file: &str, text: &str) {
         let path = std::path::Path::new(dir).join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -263,37 +263,37 @@ mod tests {
 
         // Take moved job 2 to taken/ but was killed before updating tries and taken=
         let dir = storage::temp_dir("kill_take");
-        put(&dir, "taken/2.job", "id=2\npayload=b\ntries=0\ncreated=1\nqueued=1\ntaken=\nconfirmed=\n");
+        put(&dir, "taken/job_2.log", "id=2\npayload=b\ntries=0\ncreated=1\nqueued=1\ntaken=\nconfirmed=\n");
         let mut queue = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Confirm(2), &mut queue, now), Reply::Confirmed);
 
         // Confirm moved job 1 to done/ but was killed before writing confirmed=
         let dir = storage::temp_dir("kill_confirm");
-        put(&dir, "done/1.job", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
+        put(&dir, "done/job_1.log", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
         let mut queue = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Add(String::from("x")), &mut queue, now), Reply::Added(2));
 
         // Retry moved job 1 back to waiting/ but was killed before updating queued=
         let dir = storage::temp_dir("kill_retry");
-        put(&dir, "waiting/1.job", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
+        put(&dir, "waiting/job_1.log", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
         let mut queue = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(1, String::from("a")));
 
-        // Add was killed while writing 3.tmp, before the rename: job 3 never existed
+        // Add was killed while writing job_3.tmp, before the rename: job 3 never existed
         let dir = storage::temp_dir("kill_add");
-        put(&dir, "waiting/3.tmp", "id=3\npay");
+        put(&dir, "waiting/job_3.tmp", "id=3\npay");
         let mut queue = restore(&dir, now).unwrap();
         assert_eq!(execute(Command::Take, &mut queue, now), Reply::Empty);
-        assert!(!std::path::Path::new(&dir).join("waiting/3.tmp").exists());
+        assert!(!std::path::Path::new(&dir).join("waiting/job_3.tmp").exists());
     }
 
     #[test]
     fn check_restore_refuses_a_damaged_folder() {
         let dir = storage::temp_dir("restore_damaged");
-        put(&dir, "waiting/1.job", "bogus\n");
+        put(&dir, "waiting/job_1.log", "bogus\n");
 
         let error = restore(&dir, Instant::now()).err().unwrap();
 
-        assert!(error.contains("1.job"), "got: {error}");
+        assert!(error.contains("job_1.log"), "got: {error}");
     }
 }
