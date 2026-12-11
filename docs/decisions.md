@@ -460,7 +460,7 @@ Amends D59 and D62. The worker is still Python, but a `clean_*` function now tak
 
 ### D66. The worker is a loop of `take` → `run_task` → `confirm`, one job at a time, on one connection. (Decided, 2026-12-11)
 Design: `docs/superpowers/specs/2026-12-11-worker-loop-design.md`. The worker (`worker/worker.py`) connects once, asks for a job, runs `run_task(conn, payload)` with the payload as the task name, and sends `confirm <id>` only after the task returned. The server doesn't change.
-- **Why:** it is the whole point of the queue: `take` hands out a job, `confirm` says it was finished. One job at a time because the server handles one client at a time (D16) and a task is one transaction (D62).
+- **Why:** it is the whole point of the queue: `take` hands out a job, `confirm` says it was finished. One job at a time because the server handles one client at a time (D15) and a task is one transaction (D62).
 - **Not covered:** two workers at once (the "threads" extra); a task that takes longer than the 7 s limit (D26): its confirm is late and gets rejected (D60), the job runs again, which is safe because tasks can be repeated (D58).
 
 ### D67. A task that fails is not confirmed; the worker does no retrying of its own. (Decided, 2026-12-11, the user's call)
@@ -482,7 +482,7 @@ Any exception from `run_task` (unknown name, database down, a bug) is printed as
 
 ### D70. If the server goes away, the worker stops with a message. (Decided, 2026-12-11, Claude's call)
 A connection error or `ProtocolError` ends the loop with exit code 1. The job the worker was holding comes back through its time limit (D2).
-- **Why:** reconnect logic is extra code, and a restart is one command (`make worker`); the server keeps its jobs on disk (D43 to D47), so nothing is lost.
+- **Why:** reconnect logic is extra code, and a restart is one command (`make worker`); the server keeps its jobs on disk (D47), so nothing is lost.
 - **Rejected:** retrying the connection forever (hides a wrong port).
 
 ## Open questions

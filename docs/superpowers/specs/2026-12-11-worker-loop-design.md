@@ -26,7 +26,7 @@ The Rust server doesn't change. The worker is just another client of the three c
 
 ## Non-goals
 
-- Several workers at once, or threads. The server still handles one client at a time (D16), so two
+- Several workers at once, or threads. The server still handles one client at a time (D15), so two
   workers would wait for each other. That is the "threads" extra, later.
 - Keeping the task running past the 7 s limit (no heartbeat/extend command exists).
 - Reconnecting. If the server goes away the worker stops (D70).
