@@ -145,9 +145,9 @@ when reading the log. Change it if the mentors' test scripts expect 0.
 returns the bare ID, not reply text, because turning results into text is the network code's
 job (D7) and the command text isn't known yet. A number is also simpler to test.
 
-### D26. The time limit is a 3-second constant. (Decided, 2026-12-08; changed from 2 to 3 seconds on 2026-12-09)
-`const TIME_LIMIT: Duration = Duration::from_secs(3);` at the top of `queue.rs`. `take` sets
-`deadline = now + TIME_LIMIT`, so every take gets its own fresh 3 seconds to be confirmed;
+### D26. The time limit is a 7-second constant. (Decided, 2026-12-08; changed from 2 to 3 seconds on 2026-12-09, and from 3 to 7 seconds on 2026-12-11)
+`const TIME_LIMIT: Duration = Duration::from_secs(7);` at the top of `queue.rs`. `take` sets
+`deadline = now + TIME_LIMIT`, so every take gets its own fresh 7 seconds to be confirmed;
 time spent in `waiting` has no limit.
 **Why:** the user's choice. A constant keeps `new()` unchanged, and tests can use
 `now + TIME_LIMIT` too. If the mentors give another limit, only this line changes.

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # End-to-end check: starts a fresh server, talks to it over TCP like a real client, compares every reply.
-# Run from the project root:  ./scripts/try.sh      (takes about 12 seconds: it waits for the 3 s time limit)
+# Run from the project root:  ./scripts/try.sh      (takes about 24 seconds: it waits for the 7 s time limit)
 
 HOST=127.0.0.1
 PORT=4747
-TIME_LIMIT=3   # seconds, same as TIME_LIMIT in src/queue.rs
+TIME_LIMIT=7   # seconds, same as TIME_LIMIT in src/queue.rs
 
 cargo build --quiet || exit 1
 SERVER=$(pwd)/target/debug/job_queue
