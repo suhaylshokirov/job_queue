@@ -404,6 +404,12 @@ Design: `docs/superpowers/specs/2026-12-11-event-log-design.md`.
 - Times are UTC `HH:MM:SS`, because std has no time zones. Payloads are cut to 40 characters. Events go to stdout, errors to stderr.
 - Plus: a startup summary line, a `listening on` line, and client connect/disconnect lines.
 
+### D55. A `Makefile` holds the shortcuts for running and testing by hand. (Decided, 2026-12-11)
+`make` alone lists them. Running: `build`, `server`, `fresh` (delete `logs/`, then start), `client` (`nc`), `crash` (`pkill -9 -x job_queue`). Looking: `status` (the jobs in each folder), `job ID=n` (one job's file). Faking crash leftovers, with the server stopped: `tmp`, `damage`, `repair`, `clean-logs`. Tests: `test`, `try`, `restart`, `check`.
+- **Why:** the manual crash test was too much typing. The user knew `make` from Django projects, and it's already installed. It's a tool for running things, not a crate, so the std-only rule still holds.
+- `server` runs `./target/debug/job_queue` directly, not `cargo run`, so `crash` kills the server itself. After a crash, make prints `*** ... Killed`; that's expected.
+- **Rejected:** more `scripts/*.sh` (no single list of what exists); `just` (has to be installed); cargo aliases (they can only run cargo commands).
+
 ## Open questions
 
 None right now.

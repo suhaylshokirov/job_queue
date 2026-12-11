@@ -72,6 +72,7 @@ Plan: [event log plan](superpowers/plans/2026-12-11-event-log.md).
 - [x] 35. `monitor.rs`: turn each change into a line with the counts (UTC clock, payload cut at 40)
 - [x] 36. `Loaded` gains `done`; `Monitor::from_loaded`
 - [x] 37. `main` prints the startup, connect/disconnect and event lines, after the save and before the reply
+- [x] 38. `Makefile` shortcuts for running, crashing and checking by hand; `make` lists them (D55)
 
 ## Optional extras
 
