@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 6 are done. Part 7: steps 39 to 41 are done (the cleaning uses pandas, D65). Next: step 42 (the 7 tasks). Later: several named queues, threads for several clients.
+**Now:** Parts 1 to 7 are done (Part 7: the Netflix cleaning demo, with pandas, D65). Next: the worker loop over TCP (`take` → `run_task` → `confirm`). Later: several named queues, threads for several clients.
 
 ---
 
@@ -118,14 +118,14 @@ Which task owns which columns:
   - [x] Write them (vectorised, no row loops): country lookup (`COUNTRY_ALIASES`, unknown spellings title-cased, so `south korea` → `South Korea`); three date formats (`11/27/2019` is month first);
         `'2019` / `2019.0` → `2019`; `90min` → (90, None), `3 Seasons` → (None, 3); genres split, trimmed, no repeats or empty pieces
   - [x] Run the rules over the real CSV: only the deliberate `unknown` year may come out as None
-- [ ] 42. **The 7 tasks** (`worker/tasks.py`, `worker/run_task.py`, `worker/test_tasks.py`)
-  - [ ] Tests first: each task writes only its columns; countries normalized; `split_genres` works on an empty `titles`;
+- [x] 42. **The 7 tasks** (`worker/tasks.py`, `worker/run_task.py`, `worker/test_tasks.py`)
+  - [x] Tests first: each task writes only its columns; countries normalized; `split_genres` works on an empty `titles`;
         **every task twice, shuffled, gives the same tables as once in order (D58)**; empty raw → 0 rows; unknown task → `ValueError`
-  - [ ] `tasks.py`: the 7 tasks, `TASKS`, `run_task(conn, name)`; insert-or-update on `show_id`
-  - [ ] `run_task.py <name>` prints `<name>: 50 rows` (or says to run `make db-load`)
-  - [ ] `make task NAME=...`, `make db-show`, `make db-reset`, `make test-worker`
-  - [ ] By hand: run the tasks in any order and watch `make db-show` fill up, one column at a time
-  - [ ] Diagram `docs/diagrams/06-cleaning-tasks.md`: CSV → `raw_titles` → 7 arrows into the columns each task owns
+  - [x] `tasks.py`: the 7 tasks, `TASKS`, `run_task(conn, name)`; insert-or-update on `show_id`
+  - [x] `run_task.py <name>` prints `<name>: 50 rows` (or says to run `make db-load`)
+  - [x] `make task NAME=...`, `make db-show`, `make db-reset`, `make test-worker`
+  - [x] By hand: run the tasks in any order and watch `make db-show` fill up, one column at a time
+  - [x] Diagram `docs/diagrams/06-cleaning-tasks.md`: CSV → `raw_titles` → 7 arrows into the columns each task owns
 
 Next part: the Python worker loop over TCP (`take` → `run_task` → `confirm`).
 

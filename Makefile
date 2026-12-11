@@ -5,7 +5,7 @@ SERVER  := ./target/debug/job_queue
 QUEUE   := logs/queue
 ADDRESS := 127.0.0.1 4747
 
-.PHONY: help build server fresh client crash status job tmp damage repair clean-logs test try restart check venv db-setup db-load
+.PHONY: help build server fresh client crash status job tmp damage repair clean-logs test try restart check venv db-setup db-load task db-show db-reset test-worker
 
 help: ## list every shortcut
 	@grep -E '^[a-z-]+:.*## ' Makefile | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -79,3 +79,17 @@ db-setup: ## create the databases netflix and netflix_test (safe to repeat)
 
 db-load: ## copy data/netflix_titles.csv into raw_titles (safe to repeat)
 	.venv/bin/python worker/load_raw.py
+
+task: ## run one cleaning task by hand, e.g. make task NAME=parse_dates
+	@test -n "$(NAME)" || { echo "usage: make task NAME=<task>  (fill_nulls, normalize_type, normalize_countries, parse_dates, fix_release_year, parse_duration, split_genres)"; exit 1; }
+	.venv/bin/python worker/run_task.py $(NAME)
+
+db-show: ## print the clean table and how many genres each title has
+	@psql -d netflix -c "SELECT * FROM titles ORDER BY length(show_id), show_id"
+	@psql -d netflix -c "SELECT show_id, count(*) AS genres FROM title_genres GROUP BY show_id ORDER BY length(show_id), show_id"
+
+db-reset: ## empty titles and title_genres (raw_titles stays)
+	@psql -d netflix -c "TRUNCATE titles, title_genres"
+
+test-worker: ## run the Python tests (they use the netflix_test database)
+	.venv/bin/python -m unittest discover -s worker -v
