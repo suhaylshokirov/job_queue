@@ -973,3 +973,53 @@ Fri Dec 11 16:53:29 2026; read one by hand with `date -d @1796990009`.
 
 **For the 1-1:** "`SystemTime` is the wall clock and can be saved; `Instant` only measures time
 inside one run, and never goes backwards."
+
+### Q29. Which parts of the project live on the stack, and which on the heap? (2026-12-11)
+
+**Rule of thumb:** a value whose size is fixed at compile time and that only lives as long as
+one function call goes on the **stack**. Anything that can grow, or whose size is only known
+at run time (text, lists, maps), keeps a small fixed-size **header** where it is declared and
+puts its contents on the **heap**. The server has one thread, so it has one stack.
+
+**On the stack (sizes measured on 64-bit Linux):**
+- `main`'s locals: `queue: Queue` (136 bytes: `next_id` 8 + `VecDeque` 32 + `HashMap` 48 +
+  two `Vec`s 24 each), `monitor`, `storage`, `listener`, `stream` (a `TcpStream` is 4 bytes:
+  just the OS's socket number) and the `client` String header.
+- `handle_client`'s frame: `reader` (the `BufReader` struct), `writer` (a pointer),
+  the `line` String header, `changes` (Vec header), `reply`. The `&mut Queue` parameters are
+  8-byte pointers back into `main`'s frame.
+- Plain numbers like `id`, `tries`, `now`, the `bool` from `confirm`.
+
+**On the heap:**
+- The **contents** of the three collections: the `VecDeque`'s slots of `Job`s (40 bytes each),
+  the `HashMap`'s table of `(u64, Taken)` (`Taken` is 56 bytes), `dead`'s `Job`s, and the
+  `changes` list.
+- **Every String's bytes**: each payload, the `line` being read, error messages,
+  the client address, the folder path in `Storage`.
+- The `BufReader`'s 8 KiB buffer, and the `tries` table in `Monitor`.
+
+So a `Job` is never on the stack while it sits in the queue: it lives *inside* the
+`VecDeque`'s heap block and points at a *second* heap block holding its payload text.
+
+**Neither:** string literals like `"logs/queue"` or `"that job is not taken"` are baked into
+the program file and loaded read-only. `String::from(...)` copies them onto the heap.
+
+**What the commands do to memory:**
+- `add`: `parse` makes the payload String (heap). It moves into the `Job`, and
+  `payload.clone()` makes a second heap copy for `Change::Add`. That copy is freed when
+  `changes` goes out of scope at the end of the loop iteration.
+- `take`: `pop_front` moves the 40-byte `Job` out of the heap onto `take`'s stack frame,
+  then it is moved into a `Taken` and into the `HashMap`'s heap table. Only the 40 bytes are
+  copied; the payload's bytes never move. `job.payload.clone()` makes the copy that goes into
+  `Reply::Job`, which is freed after the reply is written.
+- `confirm`: `taken.remove` hands back the `Taken`, `Some(_)` drops it, and its payload's
+  heap block is freed right there. No garbage collector: Rust frees when the owner goes away.
+
+**Freeing:** a stack frame disappears when its function returns. A heap block is freed when
+the value that owns it is dropped (end of scope, or replaced). That's why the queue lives in
+`main`: `main` never returns while the server runs, so its stack frame and everything it owns
+on the heap stay alive.
+
+**For the 1-1:** "The `Queue` itself is a 136-byte struct on `main`'s stack. The jobs and
+their payloads are on the heap, because the line can grow to any length. Moving a job between
+waiting and taken copies 40 bytes; the payload text never moves."
