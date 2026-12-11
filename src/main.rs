@@ -11,7 +11,6 @@ use std::time::Instant;
 
 const ADDRESS: &str = "127.0.0.1:4747";
 const LOG_DIR: &str = "logs/queue"; // in the folder the server is started from (D34, D47)
-const OLD_LOG_FILE: &str = "jobs.log"; // startup still reads this until step 32
 
 fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
     // Move expired jobs back first, so every command sees an up-to-date queue (D4).
@@ -71,18 +70,18 @@ fn handle_client(stream: TcpStream, queue: &mut Queue, storage: &mut Storage) ->
     }
 }
 
-// Reads the log and replays it into a queue (D19, D20, D23).
-fn restore(path: &str, now: Instant) -> Result<Queue, String> {
-    let changes = storage::load(path).map_err(|e| e.to_string())?;
-    Queue::replay(changes, now)
+// Reads the queue's folders back and rebuilds the queue from them (D51).
+fn restore(dir: &str, now: Instant) -> Result<Queue, String> {
+    let loaded = storage::load(dir).map_err(|e| e.to_string())?;
+    Ok(Queue::restore(loaded.waiting, loaded.taken, loaded.dead, loaded.next_id, now))
 }
 
 fn main() {
-    // Rebuild the queue from the log before anyone can connect (D17).
-    let mut queue = match restore(OLD_LOG_FILE, Instant::now()) {
+    // Rebuild the queue from the folders before anyone can connect (D51).
+    let mut queue = match restore(LOG_DIR, Instant::now()) {
         Ok(queue) => queue,
         Err(reason) => {
-            eprintln!("cannot read {OLD_LOG_FILE}: {reason}; not starting");
+            eprintln!("cannot read {LOG_DIR}: {reason}; not starting");
             std::process::exit(1);
         }
     };
@@ -235,25 +234,66 @@ mod tests {
         );
     }
 
-    #[test]
-    fn check_restore_rebuilds_the_queue_from_the_log() {
-        let path = storage::temp_log("restore");
-        std::fs::write(&path, "add 1 first\nadd 2 second\ntake 1\nconfirm 1\nadd 3 third\n").unwrap();
-
-        let mut queue = restore(&path, Instant::now()).unwrap();
-
-        // job 1 is done; 2 and 3 are still waiting, in order; the next ID is 4
-        let now = Instant::now();
-        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(2, String::from("second")));
-        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(3, String::from("third")));
-        assert_eq!(execute(Command::Add(String::from("new")), &mut queue, now), Reply::Added(4));
+    // Writes one .job file by hand, the way a crash may have left it.
+    fn put(dir: &str, file: &str, text: &str) {
+        let path = std::path::Path::new(dir).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
 
     #[test]
-    fn check_restore_refuses_a_damaged_log() {
-        let path = storage::temp_log("restore_damaged");
-        std::fs::write(&path, "add 1 job\nconfirm 1\n").unwrap(); // job 1 was never taken
+    fn check_restore_gives_back_the_state_after_a_restart() {
+        let dir = storage::temp_dir("restart");
+        let mut queue = Queue::new();
+        let mut storage = Storage::open(&dir).unwrap();
+        talk("add first\nadd second job\ntake\nconfirm 1\ntake\nadd third\n", &mut queue, &mut storage);
 
-        assert!(restore(&path, Instant::now()).is_err());
+        let mut restored = restore(&dir, Instant::now()).unwrap();
+
+        // job 1 is done, job 2 is still taken, job 3 is waiting, and the next ID is 4
+        let now = Instant::now();
+        assert_eq!(execute(Command::Take, &mut restored, now), Reply::Job(3, String::from("third")));
+        assert_eq!(execute(Command::Confirm(2), &mut restored, now), Reply::Confirmed);
+        assert_eq!(execute(Command::Add(String::from("new")), &mut restored, now), Reply::Added(4));
+    }
+
+    #[test]
+    fn check_restore_survives_a_kill_between_any_two_steps() {
+        let now = Instant::now();
+
+        // Take moved job 2 to taken/ but was killed before updating tries and taken=
+        let dir = storage::temp_dir("kill_take");
+        put(&dir, "taken/2.job", "id=2\npayload=b\ntries=0\ncreated=1\nqueued=1\ntaken=\nconfirmed=\n");
+        let mut queue = restore(&dir, now).unwrap();
+        assert_eq!(execute(Command::Confirm(2), &mut queue, now), Reply::Confirmed);
+
+        // Confirm moved job 1 to done/ but was killed before writing confirmed=
+        let dir = storage::temp_dir("kill_confirm");
+        put(&dir, "done/1.job", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
+        let mut queue = restore(&dir, now).unwrap();
+        assert_eq!(execute(Command::Add(String::from("x")), &mut queue, now), Reply::Added(2));
+
+        // Retry moved job 1 back to waiting/ but was killed before updating queued=
+        let dir = storage::temp_dir("kill_retry");
+        put(&dir, "waiting/1.job", "id=1\npayload=a\ntries=1\ncreated=1\nqueued=1\ntaken=2\nconfirmed=\n");
+        let mut queue = restore(&dir, now).unwrap();
+        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Job(1, String::from("a")));
+
+        // Add was killed while writing 3.tmp, before the rename: job 3 never existed
+        let dir = storage::temp_dir("kill_add");
+        put(&dir, "waiting/3.tmp", "id=3\npay");
+        let mut queue = restore(&dir, now).unwrap();
+        assert_eq!(execute(Command::Take, &mut queue, now), Reply::Empty);
+        assert!(!std::path::Path::new(&dir).join("waiting/3.tmp").exists());
+    }
+
+    #[test]
+    fn check_restore_refuses_a_damaged_folder() {
+        let dir = storage::temp_dir("restore_damaged");
+        put(&dir, "waiting/1.job", "bogus\n");
+
+        let error = restore(&dir, Instant::now()).err().unwrap();
+
+        assert!(error.contains("1.job"), "got: {error}");
     }
 }

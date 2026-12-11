@@ -14,7 +14,7 @@ struct Taken {
     deadline: Instant,
 }
 
-// One thing that happened to the queue. `storage` turns each one into a line of jobs.log (D18).
+// One thing that happened to the queue. `storage` turns each one into a file move (D47, D50).
 #[derive(Debug, PartialEq)]
 pub enum Change {
     Add(u64, String),
@@ -43,65 +43,32 @@ impl Queue {
         }
     }
 
-    // Rebuilds a queue from the changes read out of jobs.log (D19, D20, D23).
-    // Fails on the first change that makes no sense, e.g. `take 5` when job 5 is not waiting.
-    pub fn replay(changes: Vec<Change>, now: Instant) -> Result<Queue, String> {
+    // Rebuilds the queue from the jobs storage found in the folders at startup (D51).
+    // Each job comes as (id, payload, tries), and `waiting` is already in line order.
+    // Taken jobs get a fresh deadline: the old one was lost with the old process (D20).
+    // Nothing is recorded in `changes`: these jobs are already saved.
+    pub fn restore(
+        waiting: Vec<(u64, String, u32)>,
+        taken: Vec<(u64, String, u32)>,
+        dead: Vec<(u64, String, u32)>,
+        next_id: u64,
+        now: Instant,
+    ) -> Queue {
         let mut queue = Queue::new();
+        queue.next_id = next_id;
 
-        for (index, change) in changes.into_iter().enumerate() {
-            // one change per line, so the change number is the line number
-            queue
-                .apply(change, now)
-                .map_err(|reason| format!("line {}: {}", index + 1, reason))?;
+        for (id, payload, tries) in waiting {
+            queue.waiting.push_back(Job { id, payload, tries });
+        }
+        for (id, payload, tries) in taken {
+            let job = Job { id, payload, tries };
+            queue.taken.insert(id, Taken { job, deadline: now + TIME_LIMIT });
+        }
+        for (id, payload, tries) in dead {
+            queue.dead.push(Job { id, payload, tries });
         }
 
-        Ok(queue)
-    }
-
-    // Does what the log says happened. It never decides anything itself (D19): `retry 7`
-    // moves job 7 back to waiting, whatever the clock says. It records nothing in `changes`:
-    // these changes are already in the file, so writing them again would double the log.
-    fn apply(&mut self, change: Change, now: Instant) -> Result<(), String> {
-        match change {
-            Change::Add(id, payload) => {
-                self.waiting.push_back(Job { id, payload, tries: 0 });
-                // IDs are never reused (D6, D23): stay above the highest ID seen so far
-                self.next_id = self.next_id.max(id + 1);
-            }
-            Change::Take(id) => {
-                // the log names the job, so look it up by ID instead of taking the front
-                let position = self
-                    .waiting
-                    .iter()
-                    .position(|job| job.id == id)
-                    .ok_or(format!("take {}: job {} is not waiting", id, id))?;
-                let mut job = self.waiting.remove(position).unwrap();
-                job.tries += 1;
-                // the old deadline is gone with the old process: a fresh one (D20)
-                self.taken.insert(id, Taken { job, deadline: now + TIME_LIMIT });
-            }
-            Change::Confirm(id) => {
-                self.taken
-                    .remove(&id)
-                    .ok_or(format!("confirm {}: job {} is not taken", id, id))?;
-            }
-            Change::Retry(id) => {
-                let taken = self
-                    .taken
-                    .remove(&id)
-                    .ok_or(format!("retry {}: job {} is not taken", id, id))?;
-                self.waiting.push_back(taken.job);
-            }
-            Change::Dead(id) => {
-                let taken = self
-                    .taken
-                    .remove(&id)
-                    .ok_or(format!("dead {}: job {} is not taken", id, id))?;
-                self.dead.push(taken.job);
-            }
-        }
-
-        Ok(())
+        queue
     }
 
     // Hands over every change since the last call and leaves the list empty.
@@ -416,203 +383,59 @@ mod tests {
         );
     }
 
+    // ----- restore: rebuilding the queue from the folders (D51) -----
+
     #[test]
-    fn check_replay_add_and_take() {
+    fn check_restore_keeps_waiting_order_and_tries() {
         let now = Instant::now();
-        let changes = vec![
-            Change::Add(1, String::from("first")),
-            Change::Add(2, String::from("second")),
-            Change::Take(1),
-        ];
 
-        let queue = Queue::replay(changes, now).unwrap();
+        let mut queue = Queue::restore(
+            vec![(5, String::from("e"), 1), (2, String::from("b"), 0)],
+            vec![(3, String::from("c"), 2)],
+            vec![(4, String::from("d"), 3)],
+            6,
+            now,
+        );
 
-        assert_eq!(queue.waiting.len(), 1);
+        assert_eq!(queue.take(now), Some((5, String::from("e"))));
+        assert_eq!(queue.taken[&5].job.tries, 2); // 1 saved try + this one
         assert_eq!(queue.waiting[0].id, 2);
-        assert_eq!(queue.taken[&1].job.payload, "first");
-        assert_eq!(queue.taken[&1].job.tries, 1);
+        assert_eq!(queue.taken[&3].job.tries, 2);
+        assert_eq!(queue.dead[0].id, 4);
+        assert_eq!(queue.add(String::from("new")), 6);
     }
 
     #[test]
-    fn check_replay_confirm_removes_the_job() {
-        let changes = vec![
-            Change::Add(1, String::from("job")),
-            Change::Take(1),
-            Change::Confirm(1),
-        ];
-
-        let queue = Queue::replay(changes, Instant::now()).unwrap();
-
-        assert!(queue.waiting.is_empty());
-        assert!(queue.taken.is_empty());
-        assert!(queue.dead.is_empty());
-    }
-
-    #[test]
-    fn check_replay_retry_goes_to_the_back_and_keeps_its_tries() {
-        let changes = vec![
-            Change::Add(1, String::from("first")),
-            Change::Add(2, String::from("second")),
-            Change::Take(1),
-            Change::Retry(1),
-        ];
-
-        let queue = Queue::replay(changes, Instant::now()).unwrap();
-
-        assert_eq!(queue.waiting[0].id, 2);
-        assert_eq!(queue.waiting[1].id, 1);
-        assert_eq!(queue.waiting[1].tries, 1);
-    }
-
-    #[test]
-    fn check_replay_dead() {
-        let changes = vec![
-            Change::Add(1, String::from("doomed")),
-            Change::Take(1),
-            Change::Retry(1),
-            Change::Take(1),
-            Change::Retry(1),
-            Change::Take(1),
-            Change::Dead(1),
-        ];
-
-        let queue = Queue::replay(changes, Instant::now()).unwrap();
-
-        assert_eq!(queue.dead.len(), 1);
-        assert_eq!(queue.dead[0].tries, 3);
-        assert!(queue.waiting.is_empty());
-        assert!(queue.taken.is_empty());
-    }
-
-    #[test]
-    fn check_replay_next_id_is_highest_plus_one() {
-        // job 1 and 2 are long gone (confirmed), but their IDs must not be reused (D23)
-        let changes = vec![
-            Change::Add(1, String::from("a")),
-            Change::Take(1),
-            Change::Confirm(1),
-            Change::Add(2, String::from("b")),
-            Change::Take(2),
-            Change::Confirm(2),
-        ];
-
-        let mut queue = Queue::replay(changes, Instant::now()).unwrap();
-
-        assert_eq!(queue.add(String::from("c")), 3);
-    }
-
-    #[test]
-    fn check_replay_of_nothing_is_a_new_queue() {
-        let mut queue = Queue::replay(Vec::new(), Instant::now()).unwrap();
-
-        assert_eq!(queue.add(String::from("first ever")), 1);
-    }
-
-    #[test]
-    fn check_replay_gives_taken_jobs_a_fresh_deadline() {
+    fn check_restore_gives_taken_jobs_a_fresh_deadline() {
         let now = Instant::now();
-        let changes = vec![Change::Add(1, String::from("busy")), Change::Take(1)];
 
-        let mut queue = Queue::replay(changes, now).unwrap();
+        let queue = Queue::restore(vec![], vec![(3, String::from("c"), 1)], vec![], 4, now);
 
-        assert_eq!(queue.taken[&1].deadline, now + TIME_LIMIT);
-        // still taken just before the limit, back in waiting at the limit
-        queue.expire(now + TIME_LIMIT - Duration::from_millis(1));
-        assert!(queue.taken.contains_key(&1));
+        assert_eq!(queue.taken[&3].deadline, now + TIME_LIMIT); // D20
+    }
+
+    #[test]
+    fn check_restored_job_with_three_tries_goes_dead() {
+        let now = Instant::now();
+        let mut queue = Queue::restore(vec![], vec![(3, String::from("c"), 3)], vec![], 4, now);
+
         queue.expire(now + TIME_LIMIT);
-        assert!(queue.taken.is_empty());
+
+        assert!(queue.waiting.is_empty());
+        assert_eq!(queue.dead[0].id, 3);
     }
 
     #[test]
-    fn check_replay_records_no_changes() {
-        let changes = vec![Change::Add(1, String::from("job")), Change::Take(1)];
+    fn check_restore_records_no_changes() {
+        let mut queue = Queue::restore(
+            vec![(1, String::from("a"), 0)],
+            vec![(2, String::from("b"), 1)],
+            vec![],
+            3,
+            Instant::now(),
+        );
 
-        let mut queue = Queue::replay(changes, Instant::now()).unwrap();
-
-        // these are already in the file; recording them would write them a second time
+        // these jobs are already in the folders: saving them again would be wrong
         assert!(queue.drain_changes().is_empty());
-    }
-
-    #[test]
-    fn check_replay_refuses_a_change_that_makes_no_sense() {
-        let now = Instant::now();
-
-        // each of these names a job that is not where the change expects it
-        for changes in [
-            vec![Change::Take(5)],
-            vec![Change::Confirm(1)],
-            vec![Change::Retry(1)],
-            vec![Change::Dead(1)],
-            vec![Change::Add(1, String::from("a")), Change::Confirm(1)], // waiting, not taken
-        ] {
-            assert!(Queue::replay(changes, now).is_err());
-        }
-    }
-
-    // The jobs of one list as (id, payload, tries). Deadlines are left out on purpose: after a
-    // restart they are new (D20), so they are the one thing that may differ.
-    fn summary(job: &Job) -> (u64, String, u32) {
-        (job.id, job.payload.clone(), job.tries)
-    }
-
-    type Summary = Vec<(u64, String, u32)>;
-
-    // Everything about a queue that has to survive a restart.
-    fn snapshot(queue: &Queue) -> (u64, Summary, Summary, Summary) {
-        let waiting = queue.waiting.iter().map(summary).collect();
-        let mut taken: Summary = queue.taken.values().map(|t| summary(&t.job)).collect();
-        taken.sort(); // a HashMap has no order, so sort before comparing
-        let dead = queue.dead.iter().map(summary).collect();
-
-        (queue.next_id, waiting, taken, dead)
-    }
-
-    #[test]
-    fn check_replaying_the_changes_gives_back_the_same_state() {
-        let now = Instant::now();
-        let mut queue = Queue::new();
-        let mut log = Vec::new(); // what jobs.log would hold: every change, in order
-
-        queue.add(String::from("one"));
-        queue.add(String::from("two"));
-        queue.add(String::from("three"));
-        queue.take(now); // job 1
-        queue.confirm(1);
-
-        // jobs 2 and 3 are taken and never confirmed: back to waiting twice, then dead
-        for round in 1..=2 {
-            queue.take(now);
-            queue.take(now);
-            queue.expire(now + TIME_LIMIT * round);
-        }
-        queue.add(String::from("four"));
-        queue.take(now);
-        queue.take(now);
-        queue.expire(now + TIME_LIMIT * 3);
-
-        // and some jobs left in the middle of their life
-        queue.add(String::from("five"));
-        queue.add(String::from("six with spaces"));
-        queue.take(now + TIME_LIMIT * 10); // job 4: its deadline is far away, it stays taken
-        queue.take(now); // job 5: expires below and goes behind job 6, with 1 try used
-        queue.expire(now + TIME_LIMIT * 4);
-
-        log.extend(queue.drain_changes());
-        let replayed = Queue::replay(log, now).unwrap();
-
-        // all four lists have something in them, so the comparison means something
-        assert_eq!(queue.dead.len(), 2);
-        assert_eq!(queue.taken.len(), 1);
-        assert_eq!(queue.waiting.len(), 2);
-        assert_eq!(snapshot(&replayed), snapshot(&queue));
-    }
-
-    #[test]
-    fn check_replay_error_names_the_line() {
-        let changes = vec![Change::Add(1, String::from("a")), Change::Take(7)];
-
-        let error = Queue::replay(changes, Instant::now()).err().unwrap();
-
-        assert!(error.starts_with("line 2:"), "got: {error}");
     }
 }
