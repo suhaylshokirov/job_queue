@@ -411,6 +411,21 @@ Design: `docs/superpowers/specs/2026-12-11-event-log-design.md`.
 - `server` runs `./target/debug/job_queue` directly, not `cargo run`, so `crash` kills the server itself. After a crash, make prints `*** ... Killed`; that's expected.
 - **Rejected:** more `scripts/*.sh` (no single list of what exists); `just` (has to be installed); cargo aliases (they can only run cargo commands).
 
+### D56. The demo: a worker cleans a dirty Netflix CSV into PostgreSQL; each job is a cleaning task. (Decided, 2026-12-11)
+The input is a 50-row CSV of Netflix titles, dirty on purpose: nulls, numbers stored as text, and inconsistent country spellings (`US`, `USA`, `usA`…). A job's payload names a task (`add normalize_countries`), not a row. The worker takes the job, runs that task on the data, then confirms.
+- **Why:** it shows the queue doing real work, with jobs that mentors can read in the server terminal (D54).
+
+### D57. The data sits in a raw table in Postgres between tasks. (Decided, 2026-12-11)
+The CSV is loaded once into a raw table, and the tasks work on the database, not on the file.
+- **Why:** a task that crashes while rewriting a CSV leaves a broken file. A database change either happens completely or not at all, and SQL updates can safely run again.
+- **Rejected:** rewriting the CSV file in each task.
+
+### D58. Every task must be safe to run twice and must not depend on the order of the tasks. (Decided, 2026-12-11)
+- **Why:** delivery is at-least-once (D2), so a job can run twice. A job that times out goes to the back of the line (D10), so tasks can run in any order.
+
+### D59. The worker is written in Python. (Decided, 2026-12-11)
+- **Why:** the std-only rule (no crates) is for the Rust server. What the user has to defend is the architecture, what happens at each step, and the Rust code. The worker is a client that only has to speak the text protocol (D33).
+
 ### D60. A late `confirm` says the job expired, not "not taken". (Decided, 2026-12-11)
 `confirm` stays as it was and still returns `bool`. A new `pub fn is_expired(&self, id) -> bool` looks in `waiting`: a job there with `tries > 0` was handed out before, so it can only be back because its time ran out. When `confirm` returns `false`, `execute` asks `is_expired` and replies `error, reason: that job is expired and is waiting` if it says yes. The confirm is still rejected and nothing changes (D33): the job may already be with another worker.
 - **Why:** a worker that was too slow should learn why its confirm failed. "Not taken" sounded as if the ID was wrong.
@@ -418,6 +433,30 @@ Design: `docs/superpowers/specs/2026-12-11-event-log-design.md`.
 - **Rejected:** an `expired: bool` field on `Taken`: `expire` drops the `Taken` when it moves the job back, so the flag is gone before the late confirm arrives. A flag on `Job`: it would only repeat what `tries > 0` already says, and `storage` would have to save it. A `ConfirmOutcome` enum returned by `confirm`: works, but the user preferred keeping `confirm` as it was.
 - **Why `tries > 0`:** a job that was only added is also in `waiting`, but it never timed out, so it still gets "not taken".
 - **Not covered:** a job that expired and was taken again is in `taken`, so a late confirm from the first worker succeeds (at-least-once, D2). A job that went to `dead` still gets "not taken".
+
+### D61. `raw_titles` is never changed; each clean column has exactly one owner task. (Decided, 2026-12-11)
+Design: `docs/superpowers/specs/2026-12-11-netflix-cleaning-design.md`. Each task reads only `raw_titles` and writes only its own columns of `titles` (or its own table, `title_genres`), with an insert-or-update on `show_id`. There is no "load" task: `titles` fills up one column at a time as jobs finish.
+- **Why:** a task's result depends only on the raw data, so running it twice writes the same values, and no two tasks share a column, so order can't matter. That's D58 by construction.
+- **Rejected:** cleaning `raw_titles` in place plus a last `load` task that doesn't confirm until the others are done (it can use up its 3 tries and go dead, and "not confirming" ends up meaning "not yet"); one big `clean_all` job (one job means there's almost nothing to see in the demo).
+
+### D62. Each task is one transaction: read raw → clean with pure functions → upsert → commit. (Decided, 2026-12-11)
+- **Why:** a worker killed halfway leaves the tables as they were, so the retry starts clean. The pure `clean_*` functions can be tested without a database.
+
+### D63. Loading the CSV into `raw_titles` is a setup step, not a job. (Decided, 2026-12-11)
+- **Why:** every task needs the raw data, so a `load_raw` job would make every other job depend on it, against D58. The loader empties `raw_titles` and copies the CSV in, so running it twice is harmless.
+
+### D64. A value that can't be fixed becomes NULL (number and date columns) or `Unknown` (text columns); it never stops the task. (Decided, 2026-12-11, Claude's call)
+- **Why:** one bad cell shouldn't fail a whole job and send it toward `dead/`. Making a job fail on purpose to show `dead/` is an idea for later.
+- Also Claude's calls in the design: the payload is only the task name (7 jobs); the CSV is written by hand with real titles; Python uses a `.venv` with `psycopg` 3; tests use `unittest`, and the database test uses its own `netflix_test` database.
+
+### D65. The cleaning rules use pandas, on whole columns. (Decided, 2026-12-11, the user's call)
+Amends D59 and D62. The worker is still Python, but a `clean_*` function now takes a pandas `Series` (a whole raw column) and returns a cleaned `Series`, instead of cleaning one value. It is still pure: no database, no files. A task reads its raw columns into a `DataFrame`, cleans them, and upserts the frame's rows (D61, D62).
+- **Why:** it is how a data engineer would clean this data: vectorised `str` methods, `pd.to_datetime(errors="coerce")`, `pd.to_numeric(errors="coerce")`, nullable `Int64`. It also reads shorter than a loop and a `try/except` per value.
+- **Dates are read month first:** `11/27/2019` is November 27. The CSV has this form, and Netflix's own export is month-first. An ambiguous `03/04/2021` is March 4. The formats are tried one by one (`%B %d, %Y`, `%Y-%m-%d`, `%m/%d/%Y`), not with `format="mixed"`, so the answer never depends on a guess.
+- **Reading from the database:** `cursor.fetchall()` into `pd.DataFrame(rows, columns=...)`, not `pd.read_sql`. pandas only supports SQLAlchemy and sqlite3 connections, and warns (`UserWarning`) on a psycopg one.
+- **Writing:** `NaN`, `NaT` and `pd.NA` become `None` before the insert, so they are stored as NULL (D64).
+- Packages in `.venv`: `psycopg[binary]>=3.1` and `pandas>=2.2`. The tests still use `unittest`, with `pd.Series(...).tolist()` for the exact cases.
+- **Rejected:** plain-Python loops (the user: "nobody cleans data in pure Python"); cleaning in SQL (rules are harder to test one by one); `pd.read_sql` through a SQLAlchemy engine (one more package for no gain).
 
 ## Open questions
 

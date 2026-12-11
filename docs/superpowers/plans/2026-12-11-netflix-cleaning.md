@@ -9,22 +9,25 @@
 
 **Goal:** A dirty 50-row Netflix CSV, loaded once into Postgres, plus 7 cleaning tasks that each fill their own columns of a clean table, safe to run twice and in any order.
 
-**Architecture:** `raw_titles` holds the CSV as text and is never changed. Each task reads raw columns, cleans them with pure functions (`clean.py`), and upserts only its own columns of `titles` (or its own table, `title_genres`) in one transaction (`tasks.py`). The Rust server doesn't change.
+**Architecture:** `raw_titles` holds the CSV as text and is never changed. Each task reads raw columns, cleans them with pure pandas functions (`clean.py`, D65), and upserts only its own columns of `titles` (or its own table, `title_genres`) in one transaction (`tasks.py`). The Rust server doesn't change.
 
-**Tech Stack:** Python 3.12, `psycopg` 3 (`psycopg[binary]`), `unittest`, PostgreSQL 16 (local socket), Make.
+**Tech Stack:** Python 3.12, `pandas` (>=2.2), `psycopg` 3 (`psycopg[binary]`), `unittest`, PostgreSQL 16 (local socket), Make.
 
 **Spec:** `docs/superpowers/specs/2026-12-11-netflix-cleaning-design.md` (D56 to D59, D61 to D64).
 
 ## Global Constraints
 
 - Nothing in `src/` changes.
-- Python code lives in `worker/`; the venv is `.venv/` (gitignored); the only package is `psycopg[binary]>=3.1`.
+- Python code lives in `worker/`; the venv is `.venv/` (gitignored); the only packages are `psycopg[binary]>=3.1` and `pandas>=2.2` (D65).
 - Connection: `psycopg.connect(conninfo, autocommit=True)`, where conninfo is `dbname=<name>` if a name is given, else `$DATABASE_URL`, else `dbname=netflix`. **Autocommit is required:** on a non-autocommit connection `conn.transaction()` only makes a savepoint and nothing is committed.
 - Every task body runs inside one `with conn.transaction():` (D62).
 - A task reads only `raw_titles` and writes only the columns it owns (D61):
   `fill_nulls` → title, director, rating; `normalize_type` → type; `normalize_countries` → country;
   `parse_dates` → date_added; `fix_release_year` → release_year; `parse_duration` → duration_minutes, seasons;
   `split_genres` → `title_genres`.
+- Reading: `cursor.fetchall()` into `pd.DataFrame(rows, columns=...)`, never `pd.read_sql` (pandas warns on a psycopg connection). `show_id` is the index.
+- Writing: before the insert, `NaN`/`NaT`/`pd.NA` become `None` (`df.astype(object).where(df.notna(), None)`), so they are stored as NULL.
+- Cleaning functions take a `pd.Series` and return a `pd.Series` of the same length and index, never a Python loop over rows, never an exception (D65).
 - Writes: `INSERT INTO titles (show_id, <cols>) VALUES (...) ON CONFLICT (show_id) DO UPDATE SET <col> = EXCLUDED.<col>, ...`.
 - Values that can't be fixed: NULL in INT/DATE columns, `Unknown` in TEXT columns; never an exception (D64).
 - "Blank" means `None`, empty or spaces only, or (case-insensitive, trimmed) `n/a`, `null`, `none`.
@@ -127,7 +130,7 @@ git commit -m "feat: a dirty 50-row Netflix CSV for the worker to clean (D56)"
 
 - [ ] **Step 1: Set up the venv and databases**
 
-`worker/requirements.txt`: `psycopg[binary]>=3.1`. Makefile targets:
+`worker/requirements.txt`: `psycopg[binary]>=3.1` and `pandas>=2.2`. Makefile targets:
 - `venv`: `python3 -m venv .venv && .venv/bin/pip install -r worker/requirements.txt`
 - `db-setup`: `createdb netflix` and `createdb netflix_test`, each `|| true` so re-running is fine
 - `db-load`: `.venv/bin/python worker/load_raw.py`
@@ -171,49 +174,49 @@ git commit -m "feat: Postgres tables and a loader that copies the CSV into raw_t
 
 ---
 
-### Task 3 (step 41): the cleaning rules, as pure functions
+### Task 3 (step 41): the cleaning rules, as pure pandas functions
 
 **Files:**
 - Create: `worker/clean.py`, `worker/test_clean.py`
 
 **Interfaces:**
-- Produces (no database, no I/O):
+- Produces (no database, no I/O; every function takes a column and returns a result of the same length and index):
   ```python
-  def is_blank(value: str | None) -> bool
-  def clean_title(value: str | None) -> str              # trimmed; blank → "Unknown"
-  def clean_director(value: str | None) -> str           # trimmed; blank → "Unknown"
-  def clean_rating(value: str | None) -> str             # trimmed, upper case; blank → "Not Rated"
-  def clean_type(value: str | None) -> str               # "Movie" | "TV Show" | "Unknown"
-  def clean_country(value: str | None) -> str
-  def clean_date(value: str | None) -> datetime.date | None
-  def clean_year(value: str | None) -> int | None
-  def clean_duration(value: str | None) -> tuple[int | None, int | None]   # (minutes, seasons)
-  def clean_genres(value: str | None) -> list[str]
+  import pandas as pd
+  def blank_mask(s: pd.Series) -> pd.Series                  # bool: NaN/None, empty, spaces only, or n/a, null, none (any case)
+  def clean_title(s: pd.Series) -> pd.Series                 # trimmed; blank → "Unknown"
+  def clean_director(s: pd.Series) -> pd.Series              # trimmed; blank → "Unknown"
+  def clean_rating(s: pd.Series) -> pd.Series                # trimmed, upper case; blank → "Not Rated"
+  def clean_type(s: pd.Series) -> pd.Series                  # "Movie" | "TV Show" | "Unknown"
+  def clean_country(s: pd.Series) -> pd.Series
+  def clean_date(s: pd.Series) -> pd.Series                  # datetime64, NaT when it can't be read
+  def clean_year(s: pd.Series) -> pd.Series                  # nullable Int64, <NA> when it can't be read
+  def clean_duration(s: pd.Series) -> pd.DataFrame           # columns duration_minutes, seasons (both Int64)
+  def clean_genres(s: pd.Series) -> pd.DataFrame             # columns show_id, genre: one row per genre; s is indexed by show_id
   COUNTRY_ALIASES: dict[str, str]   # key: lower case, dots removed, trimmed
   ```
 
-- [ ] **Step 1: Write the failing tests** `worker/test_clean.py`, one test method per function, with these exact cases:
+- [ ] **Step 1: Write the failing tests** `worker/test_clean.py` (`unittest`; each case list is wrapped in `pd.Series(...)`, and the result is compared with `.tolist()`; `<NA>`/`NaT` are checked with `pd.isna`; one test method per function)
 
 ```python
-is_blank: None, "", "   ", "N/A", "n/a", "null", "NULL", "none" → True;  "Nolan", "0" → False
-clean_title(" Stranger Things ") == "Stranger Things";  clean_title("") == "Unknown"
-clean_director(None) == clean_director("N/A") == clean_director("null") == "Unknown"
-clean_director(" Bong Joon Ho ") == "Bong Joon Ho"
-clean_rating("pg-13") == "PG-13";  clean_rating("TV-MA") == "TV-MA";  clean_rating("") == clean_rating("N/A") == "Not Rated"
-clean_type: "Movie", "movie", "MOVIE" → "Movie";  "TV Show", "tv show", "TV" → "TV Show";  None, "documentary" → "Unknown"
-clean_country: "US", "USA", "usA", "U.S.", "United States", " us " → "United States"
-               "UK", "U.K.", "United Kingdom" → "United Kingdom";  "india", "IND", "India" → "India"
-               "", None → "Unknown";  "south korea" → "South Korea";  "JAPAN" → "Japan"
-clean_date: "September 25, 2021", "2021-09-25", "25/09/2021", " 2021-09-25 " → date(2021, 9, 25)
-            "", None, "February 30, 2021", "yesterday" → None
-clean_year: "2019", " 2019 ", "2019.0", "'2019" → 2019;  "unknown", "", None, "2019.5" → None
-clean_duration: "90 min", "90min", "90 MIN" → (90, None);  "1 Season" → (None, 1);  "3 Seasons" → (None, 3)
-                "", None, "ninety min" → (None, None)
-clean_genres("Dramas, International Movies") == ["Dramas", "International Movies"]
-clean_genres("Dramas , International Movies") == ["Dramas", "International Movies"]
-clean_genres("TV Dramas,TV Horror") == ["TV Dramas", "TV Horror"]
-clean_genres("Dramas, Dramas") == ["Dramas"];  clean_genres("Dramas, , Comedies") == ["Dramas", "Comedies"]
-clean_genres("") == clean_genres(None) == []
+blank_mask: [None, "", "   ", "N/A", "n/a", "null", "NULL", "none"] → all True;  ["Nolan", "0"] → both False
+clean_title([" Stranger Things ", ""]) == ["Stranger Things", "Unknown"]
+clean_director([None, "N/A", "null"]) == ["Unknown"] * 3;  clean_director([" Bong Joon Ho "]) == ["Bong Joon Ho"]
+clean_rating(["pg-13", "TV-MA", "", "N/A"]) == ["PG-13", "TV-MA", "Not Rated", "Not Rated"]
+clean_type(["Movie", "movie", "MOVIE", "TV Show", "tv show", "TV", None, "documentary"])
+    == ["Movie"] * 3 + ["TV Show"] * 3 + ["Unknown"] * 2
+clean_country: ["US", "USA", "usA", "U.S.", "United States", " us "] → all "United States"
+               ["UK", "U.K.", "United Kingdom"] → all "United Kingdom";  ["india", "IND", "India"] → all "India"
+               ["", None] → both "Unknown";  ["south korea", "JAPAN"] → ["South Korea", "Japan"]
+clean_date: ["September 25, 2021", "2021-09-25", "09/25/2021", " 2021-09-25 "] → all datetime.date(2021, 9, 25)  (.dt.date)
+            ["", None, "February 30, 2021", "yesterday"] → all NaT      # 03/04/2021 is March 4 (D65)
+clean_year: ["2019", " 2019 ", "2019.0", "'2019"] → all 2019;  ["unknown", "", None, "2019.5"] → all <NA>
+clean_duration(["90 min", "90min", "90 MIN", "1 Season", "3 Seasons", "", None, "ninety min"]):
+    duration_minutes == [90, 90, 90, NA, NA, NA, NA, NA];  seasons == [NA, NA, NA, 1, 3, NA, NA, NA]
+clean_genres(pd.Series(["Dramas, International Movies", "TV Dramas,TV Horror", "Dramas, Dramas", "Dramas, , Comedies", "", None],
+                       index=["s1", "s2", "s3", "s4", "s5", "s6"])):
+    rows [("s1","Dramas"), ("s1","International Movies"), ("s2","TV Dramas"), ("s2","TV Horror"),
+          ("s3","Dramas"), ("s4","Dramas"), ("s4","Comedies")]      # blank rows give nothing; a space before the comma is trimmed
 ```
 
 - [ ] **Step 2: Run them to make sure they fail**
@@ -221,17 +224,23 @@ clean_genres("") == clean_genres(None) == []
 Run: `.venv/bin/python -m unittest discover -s worker -v`
 Expected: ERROR, `No module named 'clean'`.
 
-- [ ] **Step 3: Write `worker/clean.py`**
+- [ ] **Step 3: Write `worker/clean.py`** (vectorised: no `for` loop over rows, no `apply` with a Python function per value)
 
-Every function starts with `if is_blank(value): return <the blank result>`.
-- `clean_country`: key = value lower-cased, `.` removed, trimmed; look it up in `COUNTRY_ALIASES`,
-  otherwise `value.strip().title()`. `COUNTRY_ALIASES` covers at least `us`, `usa`, `united states`,
-  `united states of america`, `uk`, `united kingdom`, `gb`, `great britain`, `india`, `ind`,
-  plus any other messy spelling put in the CSV.
-- `clean_date`: try `datetime.strptime` with `"%B %d, %Y"`, `"%Y-%m-%d"`, `"%d/%m/%Y"` in turn on the trimmed value; `ValueError` from all three → `None`.
-- `clean_year`: trim, strip `'`, then `float()`; a whole number → `int`, anything else (or `ValueError`) → `None`.
-- `clean_duration`: `re.fullmatch(r"(\d+)\s*(min|seasons?)", value.strip(), re.IGNORECASE)`.
-- `clean_genres`: split on `,`, trim, drop empty pieces, drop repeats while keeping the first-seen order.
+`.str` methods already turn `None` into `NaN`, so the two behave the same. Build `blank_mask(s)` once (`s.isna() | s.str.strip().str.lower().isin(["", "n/a", "null", "none"])`).
+- `clean_title`, `clean_director`, `clean_rating`: `s.str.strip()` (then `.str.upper()` for the rating), `.mask(blank, "Unknown" / "Not Rated")`.
+- `clean_type`: `s.str.strip().str.lower().map({"movie": "Movie", "tv show": "TV Show", "tv": "TV Show"}).fillna("Unknown")`.
+- `clean_country`: key = `s.str.strip().str.lower().str.replace(".", "", regex=False)`; `key.map(COUNTRY_ALIASES)`,
+  then `.fillna(s.str.strip().str.title())` for a spelling not in the table, then `.mask(blank, "Unknown")`.
+  `COUNTRY_ALIASES` covers at least `us`, `usa`, `united states`, `united states of america`, `uk`,
+  `united kingdom`, `gb`, `great britain`, `india`, `ind`, plus any other messy spelling put in the CSV.
+- `clean_date`: for the trimmed values, run `pd.to_datetime(v, format=f, errors="coerce")` once per format in
+  `"%B %d, %Y"`, `"%Y-%m-%d"`, `"%m/%d/%Y"` and combine with `.fillna(...)` (first success wins). Not `format="mixed"` (D65).
+- `clean_year`: `pd.to_numeric(s.str.strip().str.lstrip("'"), errors="coerce")`, keep only whole numbers
+  (`.where(n % 1 == 0)`), then `.astype("Int64")`.
+- `clean_duration`: `s.str.strip().str.extract(r"(?i)^(\d+)\s*(min|seasons?)$")` gives a number column and a unit column;
+  minutes where the unit is `min`, seasons where it starts with `season`; both `pd.to_numeric(...).astype("Int64")`.
+- `clean_genres`: `s.str.split(",")` → `.explode()` → `.str.strip()` → drop blank pieces → `reset_index()` renamed to
+  `show_id`, `genre` → `drop_duplicates()` (keeps the first-seen order).
 
 - [ ] **Step 4: Run the tests and make sure they pass**
 
@@ -240,16 +249,16 @@ Expected: all OK (CSV, load, and the 10 new tests).
 
 - [ ] **Step 5: Check the rules against the real CSV**
 
-Run a one-off: for every CSV row, print any value where `clean_country` returned a title-cased
-fallback (not in `COUNTRY_ALIASES` values), or `clean_date`, `clean_year` or `clean_duration` returned `None`
-for a non-blank input. Expected: only the deliberate `unknown` year. Anything else means the CSV has a
-spelling the rules miss: add it to the aliases or the tests.
+Run a one-off: `pd.read_csv("data/netflix_titles.csv", dtype=str, keep_default_na=False)`, then show the rows where
+`clean_country` fell back to the title-cased spelling (not a value of `COUNTRY_ALIASES`), or where `clean_date`,
+`clean_year` or `clean_duration` gave NaT/`<NA>` for a non-blank input. Expected: only the deliberate `unknown` year.
+Anything else means the CSV has a spelling the rules miss: add it to the aliases or the tests.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add worker/clean.py worker/test_clean.py docs/todo.md
-git commit -m "feat: pure cleaning rules for every Netflix column (D64)"
+git commit -m "feat: pandas cleaning rules for every Netflix column (D64, D65)"
 ```
 
 ---
@@ -261,7 +270,7 @@ git commit -m "feat: pure cleaning rules for every Netflix column (D64)"
 - Modify: `Makefile` (new targets, `.PHONY`), `docs/todo.md`
 
 **Interfaces:**
-- Consumes: `connect`, `create_tables`, `reset_clean` (db.py), `load_raw` (load_raw.py), every `clean_*` (clean.py).
+- Consumes: `connect`, `create_tables`, `reset_clean` (db.py), `load_raw` (load_raw.py), every `clean_*` (clean.py, pandas Series in and out).
 - Produces (the worker loop in the next part calls only `run_task`):
   ```python
   def fill_nulls(conn) -> int            # each task returns the number of raw rows it handled
@@ -274,11 +283,12 @@ git commit -m "feat: pure cleaning rules for every Netflix column (D64)"
   TASKS: dict[str, Callable]             # the 7 above, keyed by function name, in this order
   def run_task(conn, name: str) -> int   # unknown name → ValueError(f"unknown task: {name}")
   ```
-  Two private helpers: `_read_raw(conn, *columns) -> list[tuple]` (always `show_id` first, `ORDER BY show_id`)
-  and `_upsert(conn, columns: list[str], rows: list[tuple]) -> None` (the statement in Global Constraints,
-  column names through `psycopg.sql.Identifier`, rows through `executemany`).
+  Two private helpers: `_read_raw(conn, *columns) -> pd.DataFrame` (indexed by `show_id`, `ORDER BY show_id`,
+  built from `cursor.fetchall()`, never `pd.read_sql`) and `_upsert(conn, df: pd.DataFrame) -> None`
+  (the statement in Global Constraints for the frame's columns, names through `psycopg.sql.Identifier`;
+  `NaN`/`NaT`/`pd.NA` → `None`; rows through `executemany`).
   `split_genres` instead: `INSERT INTO titles (show_id) VALUES (%s) ON CONFLICT DO NOTHING` for each row, then
-  `INSERT INTO title_genres (show_id, genre) VALUES (%s, %s) ON CONFLICT DO NOTHING` for each genre.
+  `INSERT INTO title_genres (show_id, genre) VALUES (%s, %s) ON CONFLICT DO NOTHING` for each row of `clean_genres(...)`.
 
 - [ ] **Step 1: Write the failing tests** `worker/test_tasks.py` (`setUp`: `connect("netflix_test")`, `load_raw`, `reset_clean`)
 
@@ -309,8 +319,8 @@ Expected: ERROR, `No module named 'tasks'`.
 
 - [ ] **Step 3: Write `worker/tasks.py`**
 
-Each task: `with conn.transaction():` → `_read_raw` → build the cleaned rows → `_upsert` (or the
-two genre inserts) → return `len(rows)`. `parse_duration` writes both its columns from one
+Each task: `with conn.transaction():` → `_read_raw` → build the cleaned frame (`df["country"] = clean_country(df["country"])`
+and so on) → `_upsert` (or the two genre inserts) → return `len(df)`. `parse_duration` writes both its columns from one
 `clean_duration` call. `normalize_type` reads only `type`.
 
 - [ ] **Step 4: Run the tests and make sure they pass**

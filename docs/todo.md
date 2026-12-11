@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 6 are done. Part 7: step 39 is done. Next: step 40 (tables and the one-time loader). Later: several named queues, threads for several clients.
+**Now:** Parts 1 to 6 are done. Part 7: step 39 is done, and the cleaning moved to pandas (D65). Next: step 40 (tables and the one-time loader). Later: several named queues, threads for several clients.
 
 ---
 
@@ -78,7 +78,7 @@ Plan: [event log plan](superpowers/plans/2026-12-11-event-log.md).
 
 Plan (exact test cases and names): [Netflix cleaning plan](superpowers/plans/2026-12-11-netflix-cleaning.md).
 Design: [Netflix cleaning design](superpowers/specs/2026-12-11-netflix-cleaning-design.md).
-Nothing in `src/` changes. The worker is Python (D59); Claude writes it and explains each step.
+Nothing in `src/` changes. The worker is Python (D59) and cleans with pandas (D65); Claude writes it and explains each step.
 
 Rules for every task:
 - It reads only `raw_titles`, which never changes, and writes only the columns it owns (D61).
@@ -106,16 +106,16 @@ Which task owns which columns:
   - [x] `python3 -m unittest discover -s worker -v` → 4 tests OK
 - [ ] 40. **Tables and the one-time loader** (`sql/schema.sql`, `worker/db.py`, `worker/load_raw.py`, `worker/test_load.py`)
   - [ ] Once, by hand: `sudo -u postgres createuser --createdb vntrxz`
-  - [ ] `.venv` with `psycopg[binary]>=3.1`; `.gitignore` gets `.venv/` and `__pycache__/`
+  - [ ] `.venv` with `psycopg[binary]>=3.1` and `pandas>=2.2` (D65); `.gitignore` gets `.venv/` and `__pycache__/`
   - [ ] `make venv`, `make db-setup` (creates `netflix` and `netflix_test`), `make db-load`
   - [ ] `sql/schema.sql`: `raw_titles` (all TEXT), `titles` (typed, `show_id` primary key), `title_genres` (`show_id`, `genre`)
   - [ ] `db.py`: `connect(dbname=None)` (`$DATABASE_URL`, else `dbname=netflix`), `create_tables`, `reset_clean`, `CSV_PATH`
   - [ ] `load_raw(conn) -> int`: in one transaction, empty `raw_titles` and COPY the CSV in (file opened in binary mode)
   - [ ] Tests (in `netflix_test`): 50 rows; loading twice is still 50; raw values kept as they are; `reset_clean` leaves raw alone
-- [ ] 41. **The cleaning rules as pure functions** (`worker/clean.py`, `worker/test_clean.py`)
-  - [ ] Tests first, exact cases: `is_blank`, `clean_title`, `clean_director`, `clean_rating`, `clean_type`,
+- [ ] 41. **The cleaning rules with pandas** (`worker/clean.py`, `worker/test_clean.py`, D65)
+  - [ ] Tests first, exact cases, each function takes and returns a `pd.Series`: `blank_mask`, `clean_title`, `clean_director`, `clean_rating`, `clean_type`,
         `clean_country`, `clean_date`, `clean_year`, `clean_duration`, `clean_genres`
-  - [ ] Write them: country lookup (`COUNTRY_ALIASES`, unknown spellings title-cased, so `south korea` → `South Korea`); three date formats;
+  - [ ] Write them (vectorised, no row loops): country lookup (`COUNTRY_ALIASES`, unknown spellings title-cased, so `south korea` → `South Korea`); three date formats (`11/27/2019` is month first);
         `'2019` / `2019.0` → `2019`; `90min` → (90, None), `3 Seasons` → (None, 3); genres split, trimmed, no repeats or empty pieces
   - [ ] Run the rules over the real CSV: only the deliberate `unknown` year may come out as None
 - [ ] 42. **The 7 tasks** (`worker/tasks.py`, `worker/run_task.py`, `worker/test_tasks.py`)

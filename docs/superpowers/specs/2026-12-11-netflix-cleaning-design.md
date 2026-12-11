@@ -117,7 +117,7 @@ A column a task hasn't run for yet is NULL. That's how you can see which tasks h
 | `fill_nulls` | `title`, `director`, `rating` | trim the title; blank director → `Unknown`; blank rating → `Not Rated`, else upper case |
 | `normalize_type` | `type` | `movie`/`MOVIE` → `Movie`; `tv show`/`TV` → `TV Show`; blank → `Unknown` |
 | `normalize_countries` | `country` | a fixed lookup table of spellings → one name; blank → `Unknown`; unknown spelling → kept as-is, title-cased |
-| `parse_dates` | `date_added` | try the three formats in turn; none match or blank → NULL |
+| `parse_dates` | `date_added` | try the three formats in turn (`11/27/2019` is month first); none match or blank → NULL |
 | `fix_release_year` | `release_year` | strip spaces and `'`, read as a number, drop `.0`; not a number → NULL |
 | `parse_duration` | `duration_minutes`, `seasons` | `N min` → minutes; `N Season(s)` → seasons; the other column NULL |
 | `split_genres` | `title_genres` | split on `,`, trim, insert with "do nothing if already there" |
@@ -125,7 +125,8 @@ A column a task hasn't run for yet is NULL. That's how you can see which tasks h
 Every task has the same shape:
 
 1. Read `show_id` plus the raw column(s) it needs from `raw_titles`.
-2. Clean each value with a **pure function** (no database), e.g. `clean_country("usA") == "United States"`.
+2. Clean the whole column with a **pure pandas function** (a `Series` in, a `Series` out, no database), e.g.
+   `clean_country(pd.Series(["usA"])).tolist() == ["United States"]` (D65).
 3. For each row: `INSERT INTO titles (show_id, <its columns>) VALUES (...)
    ON CONFLICT (show_id) DO UPDATE SET <its columns> = EXCLUDED.<its columns>`.
    The first task to touch a row creates it, and the rest fill in their own columns.
@@ -159,7 +160,7 @@ try every task, in any order and more than once, before the worker loop exists.
   `CREATEDB`. Making the role needs `sudo -u postgres` once, which the user runs by hand.
 - Connection: the local socket with no password, `dbname=netflix`, which can be overridden with
   the `DATABASE_URL` environment variable.
-- Python: a venv in `.venv/` (gitignored) with `psycopg` (version 3) as the only package
+- Python: a venv in `.venv/` (gitignored) with `psycopg` (version 3) and `pandas` (D65, the user's call)
   (Claude's call: psycopg 3 is the current driver; psycopg2 is the old one).
 
 ### Tests: `worker/test_tasks.py`
@@ -180,6 +181,7 @@ task), `db-show` (print `titles`), `db-reset` (empty `titles` and `title_genres`
 - **D61.** `raw_titles` is never changed; each clean column has exactly one owner task, which
   writes it with an insert-or-update on `show_id`. There is no load task.
 - **D62.** Each task is one transaction: read raw → clean with pure functions → upsert → commit.
+- **D65.** The cleaning rules use pandas, on whole columns (the user's call; amends D59 and D62).
 - **D63.** Loading the CSV into `raw_titles` is a setup step, not a job.
 - **D64.** A value that can't be fixed becomes NULL (typed columns) or `Unknown` (text columns).
   It never stops the task.
