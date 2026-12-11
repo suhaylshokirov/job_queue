@@ -54,19 +54,25 @@ is harmless because every task can be repeated (D58).
              ┌─────┴─────┐       print FAILED, do NOT confirm
           accepted   Rejected           │
              │      (took > 7 s)        │  the job stays in taken/ ...
-             ▼           │              │  ... 7 s later the server puts it
-          DONE           ▼              │  back in waiting/  (RETRY on the
-                       LATE             │  server's screen) ...
+             ▼           │              │  ... once its 7 s are up, the next
+          DONE           ▼              │  command puts it back in waiting/
+                       LATE             │  (RETRY on the server's screen) ...
                   (job is back in       │  ... and after the 3rd take it
-                   the line, or with    ▼  goes to dead/  (DEAD)
-                   another worker)    the worker has already moved on
+                   the line, to run     ▼  goes to dead/  (DEAD)
+                   again)             the worker has already moved on
 ```
 
 | Outcome | Worker prints | Server shows | Job ends in |
 |---|---|---|---|
 | task worked, confirm accepted | `DONE job 3  50 rows  0.01s` | `DONE job 3 confirmed` | `done/` |
-| task raised | `FAILED job 8  unknown task: foo  (not confirmed ...)` | `RETRY` after 7 s, twice, then `DEAD` | `dead/` after 3 takes |
-| confirm came too late | `LATE job 3  confirm rejected: that job is expired and is waiting` | nothing new (D60) | back in `waiting/`, runs again |
+| task raised | `FAILED job 8  unknown task: foo  (not confirmed ...)` | `RETRY` on the first command after its 7 s (in practice the worker's own next `take`), twice, then `DEAD` | `dead/` after 3 takes |
+| confirm came too late | `LATE job 3  confirm rejected: that job is expired and is waiting` | `RETRY job 3`: the late `confirm` itself runs `expire` first (D38), then is rejected (D60). No `DONE` | back in `waiting/`, runs again |
+
+Two details worth knowing:
+- **A late confirm on the 3rd try** finds the job already in `dead/`, so the reply is
+  `that job is not taken`, not "expired" (D60, "not covered").
+- **While a task runs, the worker keeps its connection open**, and the server serves one connection at
+  a time (D15). So with one worker, nobody else can take the job in the meantime.
 
 The worker has **no retry counter of its own** (D67): "not confirmed" is its only way of saying
 "this didn't work", and the server's time limit and 3-try rule do the rest.

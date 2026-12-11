@@ -2,8 +2,8 @@
 
 The demo (D56): a worker cleans a dirty Netflix CSV into PostgreSQL, and each cleaning task is a
 job. This diagram is the database side: where the data sits, and which task writes which column.
-Nothing here touches the Rust server yet; the worker loop that does `take` → `run_task` →
-`confirm` comes in the next part.
+The Rust server never sees any of this: the worker loop in [diagram 7](07-worker-loop.md) takes a
+job, calls `run_task(conn, <payload>)` from `worker/tasks.py`, and confirms only if it returned.
 
 ## Where the data goes
 
@@ -57,9 +57,15 @@ gives the same tables as one run in the normal order.
 ## Trying it by hand
 
 ```
-make db-load                          # once: CSV → raw_titles
+make venv                             # once: .venv with psycopg and pandas
+make db-setup                         # once: databases netflix and netflix_test
+make db-load                          # creates the tables if needed, then CSV → raw_titles
 make task NAME=normalize_countries    # prints "normalize_countries: 50 rows"
 make db-show                          # only the country column is filled
 make task NAME=parse_dates            # any other task, in any order, as often as you like
 make db-reset                         # empty titles and title_genres, raw_titles stays
+make test-worker                      # the Python tests, on netflix_test
 ```
+
+`make task` runs a task **without** the queue: no server, no job. It's for trying one cleaning rule
+on its own.

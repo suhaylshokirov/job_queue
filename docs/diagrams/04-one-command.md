@@ -1,12 +1,12 @@
 # Diagram 4: One command, start to finish
 
 How the parts from [diagram 3](03-big-picture.md) work together over time. Time runs top to
-bottom; each arrow is one call or one message. The exact command and reply text are
-placeholders until the mentors' command text arrives.
+bottom; each arrow is one call or one message. Command and reply text are the real ones from
+`protocol.rs` (D33).
 
 ## Scenario 1: a single `take`, inside the server
 
-What `main.rs` does with one line. The numbers on the right are the six steps from diagram 3.
+What `main.rs` does with one line. The numbers on the right are the seven steps from diagram 3.
 
 ```
 worker            main.rs          protocol            queue            storage
@@ -32,16 +32,19 @@ worker            main.rs          protocol            queue            storage
    │                 │ job 7 + change  │                 │                 │
    │                 │◄──────────────────────────────────│                 │
    │                 │                 │                 │                 │
-   │                 │ save(changes)   │                 │                 │
+   │                 │ append(changes) │                 │                 │
    │                 │────────────────────────────────────────────────────►│   5 save
    │                 │                 │                 │                 │
    │                 │ on disk         │                 │                 │
    │                 │◄────────────────────────────────────────────────────│
    │                 │                 │                 │                 │
-   │                 │ format(reply)   │                 │                 │
-   │                 │────────────────►│                 │                 │   6 reply
+   │                 │ monitor.record  │                 │                 │   6 print
+   │                 │ prints "TAKE …" │                 │                 │
    │                 │                 │                 │                 │
-   │                 │ reply text      │                 │                 │
+   │                 │ reply.to_line() │                 │                 │
+   │                 │────────────────►│                 │                 │   7 reply
+   │                 │                 │                 │                 │
+   │                 │ "job 7 …"       │                 │                 │
    │                 │◄────────────────│                 │                 │
    │                 │                 │                 │                 │
    │ job 7 + payload │                 │                 │                 │
@@ -51,11 +54,13 @@ worker            main.rs          protocol            queue            storage
 
 - **Step 3 runs before every command**, not only `take`. It's the only moment expired jobs
   are noticed (D4). Here nothing had expired, so it reported no changes.
-- **Step 5 comes before step 6** (D14): the reply goes out only once the change is on disk.
-- **If step 2 fails** (a line that isn't a valid command), `main` replies with an error
-  and skips steps 3 to 5. Nothing changed, so there is nothing to save.
-- **If `take` finds nothing waiting**, the queue returns "nothing" and no change. Step 5
-  has nothing to save; the reply says the queue is empty.
+- **Step 5 comes before steps 6 and 7** (D14, D54): nothing is printed or replied until the change
+  is on disk. If the save fails, the server stops instead of replying (D43).
+- **If step 2 fails** (a line that isn't a valid command), `execute` is never called, so not even
+  `expire` runs. Nothing changed, so steps 5 and 6 have nothing to do; the reply is
+  `error, reason: <why>` and the connection stays open.
+- **If `take` finds nothing waiting**, the queue returns `None` and records no change. The reply
+  is `empty` (D37).
 
 ## Scenario 2: one job's whole journey
 
@@ -64,31 +69,31 @@ The same thing seen from outside: the server is one box, and each client connect
 ```
 producer                   server                    worker
     │                         │                         │
-    │ "add resize cat.png"    │                         │
+    │ "add parse_dates"       │                         │
     │────────────────────────►│                         │
     │                         │                         │
-    │                         │ job 7 -> WAITING        │
+    │                         │ job 7 -> waiting/       │
     │                         │                         │
-    │ ok, id 7                │                         │
+    │ "ok 7"                  │                         │
     │◄────────────────────────│                         │
     │                         │                         │
     │                         │ "take"                  │
     │                         │◄────────────────────────│
     │                         │                         │
-    │                         │ job 7 -> TAKEN          │
-    │                         │ tries 1                 │
+    │                         │ job 7 -> taken/         │
+    │                         │ tries 1, 7 s clock runs │
     │                         │                         │
-    │                         │ job 7, resize cat.png   │
+    │                         │ "job 7 parse_dates"     │
     │                         │────────────────────────►│
     │                         │                         │
-    │                         │                         │ resizes cat.png
+    │                         │                         │ runs parse_dates, COMMIT
     │                         │                         │
     │                         │ "confirm 7"             │
     │                         │◄────────────────────────│
     │                         │                         │
-    │                         │ job 7 deleted           │
+    │                         │ job 7 -> done/          │
     │                         │                         │
-    │                         │ ok                      │
+    │                         │ "confirmed!"            │
     │                         │────────────────────────►│
     │                         │                         │
 ```
@@ -100,7 +105,7 @@ The producer and the worker never talk to each other. All they share is the job 
 ```
 worker A                   server                   worker B
     │                         │                         │
-    │ "take"                  │                         │
+    │ "take" at 10:00:23      │                         │
     │────────────────────────►│                         │
     │                         │                         │
     │                         │ job 7 -> TAKEN          │
@@ -130,6 +135,8 @@ worker A                   server                   worker B
 
 - The server never notices worker A crashing. It only notices that job 7 is overdue,
   and only when the next command arrives.
+- On the server's terminal, that one `take` prints two lines: `RETRY job 7` and then
+  `TAKE job 7 try 2 of 3`.
 - Job 7 was overdue for 15 seconds before anyone checked. That's harmless: nobody could
   have taken it in between, because no command arrived.
 - If worker B also fails, the third take is the last one. After that, job 7 goes to
@@ -147,10 +154,11 @@ worker A                   server                   worker B
     │                         │
     X                         │   worker's connection drops
                               │
-      job 7                   │
-     ◄────────────────────────│   write fails: connection broken
+      job 7 ...               │
+     ◄────────────────────────│   the reply goes nowhere: either the write fails,
+                              │   or the OS accepts it and the next read gets 0 bytes
                               │
-                              │ close this connection
+                              │ handle_client returns: close this connection
                               │ accept the next client
                               │
                               │   job 7 stays TAKEN; its deadline brings it back

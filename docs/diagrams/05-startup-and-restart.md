@@ -89,6 +89,10 @@ order after a restart.
 ```
 
 - **Reading happens before listening.** No client can connect to a half-rebuilt queue.
+- **The terminal's counts come from the same folders.** `Monitor::from_loaded` counts the jobs and
+  their tries, and the server prints `loaded logs/queue: waiting … | taken … | done … | dead …`.
+- **If startup refuses**, `main` prints `cannot read logs/queue: <why>; not starting` and exits
+  with code 1. `make damage` / `make repair` fake this by hand.
 - **Taken jobs get a fresh deadline (D20).** The old deadline was an `Instant`, which means
   nothing after a restart. A worker that's still busy with the job gets the chance to confirm it.
 - **`.tmp` files are deleted only after everything else read cleanly.** If startup refuses,
@@ -96,10 +100,10 @@ order after a restart.
 
 ## Where a kill can land
 
-Each command goes through the six steps from [diagram 4](04-one-command.md):
+Each command goes through the seven steps from [diagram 4](04-one-command.md):
 
 ```
-  read ──► parse ──► expire ──► run ──► save ──► reply
+  read ──► parse ──► expire ──► run ──► save ──► print ──► reply
                                      ▲        ▲
                                      A        B
 ```
@@ -109,7 +113,7 @@ Each command goes through the six steps from [diagram 4](04-one-command.md):
 | **A**: anywhere before the save | no | no | The change never happened. The client sees a dropped connection and can send the command again |
 | while writing a `.tmp` | a broken `.tmp` | no | Deleted at startup, so this is the same as A |
 | between a move and its update | moved, fields one step behind | no | The job is in the right folder; e.g. `tries` is one lower, so it may get one extra try |
-| **B**: after the save, before the reply | yes | no | The change is there. If the client sends *add* again, the job exists twice: at-least-once (D2) |
+| **B**: after the save, before the reply (the terminal line may or may not be out) | yes | no | The change is there. If the client sends *add* again, the job exists twice: at-least-once (D2) |
 | after the reply | yes | yes | Nothing to worry about |
 
 There is no point where a client got a reply and the change was lost. That's what
@@ -119,3 +123,12 @@ There is no point where a client got a reply and the change was lost. That's wha
 
 - **`done/` only grows.** Every finished job stays there. Cleaning it up is for later.
 - **A damaged disk** or someone editing the files by hand: the server refuses to start, as above.
+- **A real power cut** is not tested. The folder syncs (D50) are there for it, but only pulling the
+  plug would prove it (D52).
+
+## How it is tested (D52)
+
+- `cargo test` (`make test`): restore gives back the same state, and startup survives a kill
+  between any two steps (each crash state built by hand).
+- `scripts/restart.sh` (`make restart`): a real server, a real `kill -9`, then a check of the
+  folders, a leftover `.tmp` being deleted, and a broken file making the server exit with code 1.

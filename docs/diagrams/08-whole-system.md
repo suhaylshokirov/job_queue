@@ -67,7 +67,7 @@ files. The payload is the only thing that crosses (a task name, D66).
  3 run            worker   ─▶ Postgres      read raw, clean with pandas, upsert, COMMIT
  4 confirm        worker   ─▶ server        job_7 moves to done/                      reply "confirmed!"
 
- if step 3 fails:  no step 4 → 7 s pass → server moves job_7 back to waiting/ (RETRY) → step 2 again
+ if step 3 fails:  no step 4 → 7 s pass → the next command moves job_7 back to waiting/ (RETRY) → step 2 again
                    → after the 3rd take it moves to dead/ (DEAD) and nobody takes it again
  if the server is killed at any moment: restart reads the four folders back (diagram 5); taken jobs
                    get a fresh 7 s (D20)
@@ -86,5 +86,8 @@ files. The payload is the only thing that crosses (a task name, D66).
 
 ## What is not there yet
 
-One queue only; one client at a time (the server is single-threaded, so a second worker waits for
-the first one's connection to close). Both are the "later" items in `docs/todo.md`.
+- **One queue only; one client at a time.** The server is single-threaded, so a second worker waits
+  for the first one's connection to close. Both are the "later" items in `docs/todo.md`.
+- **A client that connects and says nothing blocks everyone** (no read timeout, D34). It's the price of
+  one connection at a time, and it goes away with threads.
+- **`done/` only grows.** Every finished job's file is kept; nothing cleans it up yet.

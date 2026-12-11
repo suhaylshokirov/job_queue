@@ -72,6 +72,8 @@ Checking expiry is a single comparison: `now >= deadline`.
 never call each other. See [diagram 3](diagrams/03-big-picture.md).
 **Why:** each part can be tested on its own, and a change to the command text, the file
 format or the queue rules touches one file.
+**Since 2026-12-11:** a fifth part, `monitor.rs` (D54), prints the terminal lines. It follows the same
+rule: only `main` calls it.
 
 ### D13. The queue never touches the network, files or the clock. (Tentative, 2026-12-07)
 The caller passes the current time in (`now`). The queue returns its answer plus what changed
@@ -232,8 +234,8 @@ The mentors leave the command text to us, so we chose it. Case-sensitive, one co
 
 - Every reply is one line and starts with a word that says what kind it is (`ok`, `job`, `empty`, `confirmed`, `error`).
 - **Changed 2026-12-10:** the reply words were changed to the ones in `Reply::to_line` (the table above
-  shows them). Known oddity: the "nothing is waiting" reply says `invalid command!`, which is not what
-  it means (the command was valid). Kept as is for now; easy to change in `to_line` and its test.
+  shows them). ~~Known oddity: the "nothing is waiting" reply says `invalid command!`.~~ Fixed since:
+  `to_line` now says `empty` (D37).
 - A late confirm is rejected: after a timeout the job is back in `waiting` or in `dead`, so it
   is not in `taken` and `confirm` returns `false` (D29). Rejecting is the safe side, because
   the job may already be with another worker.
@@ -241,7 +243,7 @@ The mentors leave the command text to us, so we chose it. Case-sensitive, one co
 - `take` carries no ID: the server picks the oldest job (D1).
 - Parsing and reply text live in `protocol.rs` only (D12). The queue never sees text.
 - **Confirmed 2026-12-10:** these three commands (`add`, `take`, `confirm`) are the whole protocol.
-  No `quit`, `list`, `status` or other commands. Anything else gets `error unknown command`.
+  No `quit`, `list`, `status` or other commands. Anything else gets `error, reason: Invalid or unknown command!`.
 **Revisit:** the reply words are cheap to change before `protocol.rs` has callers.
 
 ### D34. Defaults for the rest. (Decided, 2026-12-09)
@@ -252,7 +254,7 @@ The mentors leave the command text to us, so we chose it. Case-sensitive, one co
 - `jobs.log` lives in the folder the server is started from.
 - No read timeout for now. **Known gap:** a client that connects and says nothing blocks
   everyone (D15). Revisit after Part 4.
-- The time limit stays a fixed 3 seconds (D26).
+- The time limit is a fixed constant (D26): 7 seconds since 2026-12-11.
 
 ### D35. `Reply::Error` and `parse` use `String`, not `&'static str`. (Decided, 2026-12-10)
 Error reasons are owned `String`s: `Reply::Error(String)` and `parse` returns `Result<Command, String>`.
@@ -378,7 +380,7 @@ Deadlines stay `Instant` (D7). Only `storage.rs` reads `SystemTime` and writes w
 - `Dead` records no time. `done/` keeps every finished job forever, for now.
 
 ### D51. Startup reads the folders; `Queue::restore` replaces `replay`. (Decided, 2026-12-11)
-1. Create the folders. 2. Delete leftover `*.tmp` files (the folder version of D45). 3. Read every `*.job` file. If a file is broken, its `id=` doesn't match its name, or one id is in two folders, refuse to start and touch nothing (D21). Other files are ignored. 4. Build the queue: waiting sorted by `(queued, id)`, taken jobs with a fresh deadline (D20), dead as-is, `next_id` = the highest id in all four folders + 1 (D6, D23).
+1. Create the folders. 2. Read every `*.job` file. If a file is broken, its `id=` doesn't match its name, or one id is in two folders, refuse to start and touch nothing (D21). Other files are ignored. 3. Only when everything read cleanly, delete leftover `*.tmp` files (the folder version of D45), so a refused start leaves the folders as the crash left them. 4. Build the queue: waiting sorted by `(queued, id)`, taken jobs with a fresh deadline (D20), dead as-is, `next_id` = the highest id in all four folders + 1 (D6, D23).
 - `restore` takes plain `(id, payload, tries)` tuples, so `Job` and `Taken` stay private (D29, D30).
 - **Rejected:** turning the folders back into a made-up list of `Change`s so `replay` could be kept. Faking the history to bring back `tries` is harder to explain than a short function.
 
