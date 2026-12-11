@@ -1,3 +1,4 @@
+mod monitor;
 mod protocol;
 mod queue;
 mod storage;

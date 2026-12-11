@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 6, step 35: `monitor.rs`.
+**Now:** Part 6, step 36: `Monitor::from_loaded`.
 
 ---
 
@@ -69,7 +69,7 @@ Plan: [folder storage plan](superpowers/plans/2026-12-11-folder-storage.md). Lay
 
 Plan: [event log plan](superpowers/plans/2026-12-11-event-log.md).
 
-- [ ] 35. `monitor.rs`: turn each change into a line with the counts (UTC clock, payload cut at 40)
+- [x] 35. `monitor.rs`: turn each change into a line with the counts (UTC clock, payload cut at 40)
 - [ ] 36. `Loaded` gains `done`; `Monitor::from_loaded`
 - [ ] 37. `main` prints the startup, connect/disconnect and event lines, after the save and before the reply
 
