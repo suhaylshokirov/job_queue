@@ -1,4 +1,5 @@
 use crate::queue::Change;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -287,6 +288,106 @@ impl Storage {
         move_job(&self.folder(from), &self.folder(to), id)?;
         read_job(&self.folder(to).join(format!("{}.job", id)))
     }
+}
+
+// What startup finds in the folders, ready for Queue::restore (D51). Each job is
+// (id, payload, tries): plain values, so Job stays private to queue.rs (D29, D30).
+pub struct Loaded {
+    pub waiting: Vec<(u64, String, u32)>, // in line order
+    pub taken: Vec<(u64, String, u32)>,
+    pub dead: Vec<(u64, String, u32)>,
+    pub next_id: u64,
+}
+
+// Reads the queue's folders back at startup (D51). A broken file, a file name that isn't
+// a job ID, an id= that doesn't match its file name, or one job in two folders is an
+// InvalidData error, and then nothing on the disk is changed (D21).
+pub fn load_folders(dir: &str) -> io::Result<Loaded> {
+    let storage = Storage::open(dir)?; // a first run: creates the four folders
+
+    let mut waiting = read_folder(&storage.folder("waiting"))?;
+    let taken = read_folder(&storage.folder("taken"))?;
+    let dead = read_folder(&storage.folder("dead"))?;
+    let done = read_folder(&storage.folder("done"))?;
+
+    // Each job must be in exactly one folder (D50). Two copies only happen if a person
+    // copied files by hand, and then we can't know which one is right.
+    let mut seen: HashMap<u64, &str> = HashMap::new();
+    let all = [("waiting", &waiting), ("taken", &taken), ("dead", &dead), ("done", &done)];
+    for (folder, jobs) in all {
+        for job in jobs {
+            if let Some(first) = seen.insert(job.id, folder) {
+                let reason = format!("job {} is in both {}/ and {}/", job.id, first, folder);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+            }
+        }
+    }
+
+    // IDs are never reused, not even those of finished jobs (D6, D23).
+    let next_id = match seen.keys().max() {
+        Some(highest) => highest + 1,
+        None => 1, // no jobs at all: start at 1 (D24)
+    };
+
+    // Everything read cleanly, so now the leftovers can go: a .tmp file is a write that
+    // was killed before its rename, so it was never saved and never replied to (D51).
+    for folder in FOLDERS {
+        delete_tmp_files(&storage.folder(folder))?;
+    }
+
+    // Back in line: whoever entered waiting/ first goes first (D10). Same second: lower id first.
+    waiting.sort_by_key(|job| (job.queued, job.id));
+
+    Ok(Loaded {
+        waiting: parts(waiting),
+        taken: parts(taken),
+        dead: parts(dead),
+        next_id,
+    })
+}
+
+// Reads every <id>.job file in one folder. Any other file (a README...) isn't ours: skip it.
+fn read_folder(folder: &Path) -> io::Result<Vec<SavedJob>> {
+    let mut jobs = Vec::new();
+
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let Some(id_text) = name.strip_suffix(".job") else {
+            continue;
+        };
+
+        let bad = |reason: String| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("{}: {}", path.display(), reason))
+        };
+        let id: u64 = id_text
+            .parse()
+            .map_err(|_| bad(String::from("the file name is not a job ID")))?;
+        let job = read_job(&path)?;
+        if job.id != id {
+            return Err(bad(format!("the file says id={}", job.id)));
+        }
+        jobs.push(job);
+    }
+
+    Ok(jobs)
+}
+
+fn delete_tmp_files(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.to_string_lossy().ends_with(".tmp") {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+// The values Queue::restore needs from each job; the times stay in the files.
+fn parts(jobs: Vec<SavedJob>) -> Vec<(u64, String, u32)> {
+    jobs.into_iter()
+        .map(|job| (job.id, job.payload, job.tries))
+        .collect()
 }
 
 // Wall-clock time in whole seconds since 1970 (D49). Only the files use it: deadlines use
@@ -638,5 +739,141 @@ mod tests {
         fs::remove_dir_all(Path::new(&dir).join("waiting")).unwrap(); // nowhere to write
 
         assert!(storage.append(&[Change::Add(1, String::from("a"))]).is_err());
+    }
+
+    // ----- load: reading the folders back at startup (D51) -----
+
+    // Writes a .job file by hand, the way a crash or a person might have left it.
+    fn put(dir: &str, folder: &str, id: u64, queued: u64) {
+        let job = SavedJob { id, queued, ..sample() };
+        let folder = Path::new(dir).join(folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(format!("{}.job", id)), to_text(&job)).unwrap();
+    }
+
+    fn ids(jobs: &[(u64, String, u32)]) -> Vec<u64> {
+        jobs.iter().map(|job| job.0).collect()
+    }
+
+    #[test]
+    fn check_load_gives_back_what_append_wrote() {
+        let dir = temp_dir("load_back");
+        Storage::open(&dir)
+            .unwrap()
+            .append(&[
+                Change::Add(1, String::from("one")),
+                Change::Add(2, String::from("two")),
+                Change::Add(3, String::from("three")),
+                Change::Take(1),
+                Change::Confirm(1),
+                Change::Take(2),
+            ])
+            .unwrap();
+
+        let loaded = load_folders(&dir).unwrap();
+
+        assert_eq!(loaded.waiting, vec![(3, String::from("three"), 0)]);
+        assert_eq!(loaded.taken, vec![(2, String::from("two"), 1)]);
+        assert_eq!(loaded.dead, vec![]);
+        assert_eq!(loaded.next_id, 4);
+    }
+
+    #[test]
+    fn check_load_orders_waiting_by_queued_then_id() {
+        let dir = temp_dir("load_order");
+        put(&dir, "waiting", 5, 10);
+        put(&dir, "waiting", 2, 20); // retried later: behind the others
+        put(&dir, "waiting", 9, 10);
+
+        assert_eq!(ids(&load_folders(&dir).unwrap().waiting), vec![5, 9, 2]);
+    }
+
+    #[test]
+    fn check_load_counts_done_for_next_id() {
+        let dir = temp_dir("load_done");
+        put(&dir, "done", 8, 1);
+
+        let loaded = load_folders(&dir).unwrap();
+
+        assert_eq!(loaded.next_id, 9); // job 8's ID is never handed out again (D6)
+        assert!(loaded.waiting.is_empty() && loaded.taken.is_empty() && loaded.dead.is_empty());
+    }
+
+    #[test]
+    fn check_load_of_a_new_folder_is_empty() {
+        let dir = temp_dir("load_new");
+
+        let loaded = load_folders(&dir).unwrap();
+
+        assert_eq!(loaded.next_id, 1);
+        assert!(loaded.waiting.is_empty() && loaded.taken.is_empty() && loaded.dead.is_empty());
+        for folder in ["waiting", "taken", "done", "dead"] {
+            assert!(Path::new(&dir).join(folder).is_dir(), "{folder} missing");
+        }
+    }
+
+    #[test]
+    fn check_load_deletes_leftover_tmp_files() {
+        let dir = temp_dir("load_tmp");
+        Storage::open(&dir).unwrap();
+        let tmp = Path::new(&dir).join("waiting/4.tmp");
+        fs::write(&tmp, "id=4\npay").unwrap(); // killed in the middle of writing it
+
+        let loaded = load_folders(&dir).unwrap();
+
+        assert!(!tmp.exists());
+        assert!(loaded.waiting.is_empty());
+        assert_eq!(loaded.next_id, 1); // job 4 never existed: its client got no reply
+    }
+
+    #[test]
+    fn check_load_ignores_other_files_but_refuses_bad_job_names() {
+        let dir = temp_dir("load_names");
+        Storage::open(&dir).unwrap();
+        fs::write(Path::new(&dir).join("waiting/README"), "notes").unwrap();
+        assert!(load_folders(&dir).is_ok());
+
+        fs::write(Path::new(&dir).join("waiting/abc.job"), "").unwrap();
+        let error = load_folders(&dir).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn check_load_refuses_a_broken_file_and_touches_nothing() {
+        let dir = temp_dir("load_broken");
+        Storage::open(&dir).unwrap();
+        fs::write(Path::new(&dir).join("waiting/1.job"), "id=1\n").unwrap();
+        let tmp = Path::new(&dir).join("waiting/2.tmp");
+        fs::write(&tmp, "id=2").unwrap();
+
+        let error = load_folders(&dir).err().unwrap();
+
+        assert!(error.to_string().contains("1.job"), "got: {error}");
+        assert!(tmp.exists()); // a person may want to look at everything as it was
+    }
+
+    #[test]
+    fn check_load_refuses_a_wrong_id() {
+        let dir = temp_dir("load_wrong_id");
+        put(&dir, "waiting", 4, 1);
+        fs::rename(
+            Path::new(&dir).join("waiting/4.job"),
+            Path::new(&dir).join("waiting/3.job"),
+        )
+        .unwrap(); // 3.job now says id=4
+
+        assert!(load_folders(&dir).is_err());
+    }
+
+    #[test]
+    fn check_load_refuses_a_job_in_two_folders() {
+        let dir = temp_dir("load_twice");
+        put(&dir, "waiting", 5, 1);
+        put(&dir, "taken", 5, 1);
+
+        let error = load_folders(&dir).err().unwrap();
+
+        assert!(error.to_string().contains("waiting"), "got: {error}");
+        assert!(error.to_string().contains("taken"), "got: {error}");
     }
 }
