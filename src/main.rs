@@ -38,11 +38,9 @@ fn execute(command: Command, queue: &mut Queue, now: Instant) -> Reply {
 
 // Serves one client until it disconnects or an I/O error happens (D15, D16).
 fn handle_client(
-    stream: TcpStream,
-    queue: &mut Queue,
-    storage: &mut Storage,
-    monitor: &mut Monitor,
-) -> io::Result<()> {
+    stream: TcpStream, queue: &mut Queue,
+    storage: &mut Storage, monitor: &mut Monitor) -> io::Result<()> {
+
     let mut reader = BufReader::new(&stream);
     let mut writer = &stream;
     let mut line = String::new();
@@ -50,7 +48,6 @@ fn handle_client(
     loop {
         line.clear(); // read_line appends, so empty the buffer for each new line
 
-        // Ok(0) means the client closed the connection.
         if reader.read_line(&mut line)? == 0 {
             return Ok(());
         }
@@ -67,17 +64,12 @@ fn handle_client(
             Err(reason) => Reply::Error(reason),
         };
 
-        // Save what changed before replying: a reply is a promise (D14). If the save fails,
-        // the queue in memory has changed but the folders have not. Carrying on would make
-        // the two disagree for good, so stop the server; a restart reads the folders (D43).
         let changes = queue.drain_changes();
         if let Err(e) = storage.append(&changes) {
             eprintln!("cannot save to {LOG_DIR}: {e}; stopping the server");
             std::process::exit(1);
         }
 
-        // Show what changed, only now that it is saved: the terminal never shows anything
-        // the disk doesn't have (D54).
         let now = storage::now_secs();
         for change in &changes {
             println!("{}", monitor.record(change, now));
@@ -87,8 +79,6 @@ fn handle_client(
     }
 }
 
-// Reads the queue's folders back and rebuilds the queue from them (D51), plus the monitor
-// that counts from the same starting point (D54).
 fn restore(dir: &str, now: Instant) -> Result<(Queue, Monitor), String> {
     let loaded = storage::load(dir).map_err(|e| e.to_string())?;
     // the monitor first: Queue::restore takes the lists by value, so they're gone after it
@@ -145,8 +135,6 @@ mod tests {
         Monitor::new(0, 0, 0, 0, HashMap::new())
     }
 
-    // Runs handle_client against a real loopback socket. The client sends `input`,
-    // closes its sending side, and we return everything the server replied.
     fn talk(input: &str, queue: &mut Queue, storage: &mut Storage, monitor: &mut Monitor) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap(); // port 0: the OS picks a free one
         let address = listener.local_addr().unwrap();

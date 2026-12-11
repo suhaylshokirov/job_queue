@@ -14,7 +14,6 @@ struct Taken {
     deadline: Instant,
 }
 
-// One thing that happened to the queue. `storage` turns each one into a file move (D47, D50).
 #[derive(Debug, PartialEq)]
 pub enum Change {
     Add(u64, String),
@@ -29,7 +28,7 @@ pub struct Queue {
     waiting: VecDeque<Job>,
     taken: HashMap<u64, Taken>,
     dead: Vec<Job>,
-    changes: Vec<Change>, // changes nobody has collected yet
+    changes: Vec<Change>,
 }
 
 impl Queue {
@@ -43,10 +42,6 @@ impl Queue {
         }
     }
 
-    // Rebuilds the queue from the jobs storage found in the folders at startup (D51).
-    // Each job comes as (id, payload, tries), and `waiting` is already in line order.
-    // Taken jobs get a fresh deadline: the old one was lost with the old process (D20).
-    // Nothing is recorded in `changes`: these jobs are already saved.
     pub fn restore(
         waiting: Vec<(u64, String, u32)>,
         taken: Vec<(u64, String, u32)>,
