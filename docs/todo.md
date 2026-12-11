@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 5, step 29: write a job file safely and move it between folders. Design: [folder storage](superpowers/specs/2026-12-11-folder-storage-design.md).
+**Now:** Part 5, step 30: `Storage` turns each change into a file move. Design: [folder storage](superpowers/specs/2026-12-11-folder-storage-design.md).
 
 ---
 
@@ -58,7 +58,7 @@ The command text is our own design (D33). Address and port: `127.0.0.1:4747` (D3
 Plan: [folder storage plan](superpowers/plans/2026-12-11-folder-storage.md). Layout: `logs/queue/{waiting,taken,done,dead}/<id>.job`.
 
 - [x] 28. The `.job` text format: `SavedJob`, `to_text`, `parse_text` (D48)
-- [ ] 29. Write a job through `<id>.tmp` + rename; move a job between folders; sync the folders (D50)
+- [x] 29. Write a job through `<id>.tmp` + rename; move a job between folders; sync the folders (D50)
 - [ ] 30. `Storage::open` makes the four folders; `append` turns each `Change` into a move + update (D47, D50)
 - [ ] 31. `load` reads the folders back: deletes `.tmp` files, refuses broken files, sorts waiting, finds `next_id` (D51)
 - [ ] 32. `Queue::restore` replaces `replay`; startup uses the folders; `jobs.log` code is deleted (D51)

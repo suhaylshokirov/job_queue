@@ -1,6 +1,7 @@
 use crate::queue::Change;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 // The file format of jobs.log (D18). One line per change.
 fn to_line(change: &Change) -> String {
@@ -134,6 +135,49 @@ fn parse_time(key: &str, value: &str) -> Result<Option<u64>, String> {
     }
 }
 
+// Saves a job as <dir>/<id>.job without ever leaving a half-written .job file (D50).
+// The text goes to <id>.tmp first and reaches the disk; only then is it renamed to <id>.job.
+// A rename is all-or-nothing, so <id>.job is always the old version or the new one.
+fn write_job(dir: &Path, job: &SavedJob) -> io::Result<()> {
+    let tmp_path = dir.join(format!("{}.tmp", job.id));
+
+    let mut file = File::create(&tmp_path)?;
+    file.write_all(to_text(job).as_bytes())?;
+    file.sync_all()?; // the text is on the disk before any .job name points at it
+
+    fs::rename(&tmp_path, dir.join(format!("{}.job", job.id)))?;
+    sync_dir(dir) // and the rename itself is on the disk too
+}
+
+// Reads one .job file. A file that doesn't parse is an InvalidData error naming the file.
+fn read_job(path: &Path) -> io::Result<SavedJob> {
+    let text = fs::read_to_string(path)?;
+
+    parse_text(&text).map_err(|reason| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {}", path.display(), reason),
+        )
+    })
+}
+
+// Moves job <id> from one state folder to another, e.g. waiting/ to taken/ (D50).
+// One rename, so the job is always in exactly one folder, never two and never none.
+fn move_job(from: &Path, to: &Path, id: u64) -> io::Result<()> {
+    let name = format!("{}.job", id);
+    fs::rename(from.join(&name), to.join(&name))?;
+
+    // both folders changed: one lost a file, the other gained one
+    sync_dir(from)?;
+    sync_dir(to)
+}
+
+// A folder's list of files is saved on the disk like a file's text is, so after a rename
+// the folder needs its own sync_all, or a power cut could undo the rename (D50).
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
 // The part of the text that is made of complete lines: everything up to and including the
 // last '\n'. A last line with no '\n' was still being written when the server was killed (D21).
 fn whole_lines(text: &str) -> &str {
@@ -220,6 +264,16 @@ impl Storage {
 pub fn temp_log(name: &str) -> String {
     let path = std::env::temp_dir().join(format!("job_queue_test_{}.log", name));
     let _ = std::fs::remove_file(&path); // ignore the error: the file may not exist yet
+    path.to_str().unwrap().to_string()
+}
+
+// A fresh, empty folder for a test, the folder version of temp_log. Each test passes its
+// own name, because tests run at the same time and must not share a folder.
+#[cfg(test)]
+pub fn temp_dir(name: &str) -> String {
+    let path = std::env::temp_dir().join(format!("job_queue_test_{}", name));
+    let _ = fs::remove_dir_all(&path); // ignore the error: the folder may not exist yet
+    fs::create_dir_all(&path).unwrap();
     path.to_str().unwrap().to_string()
 }
 
@@ -457,5 +511,63 @@ mod tests {
         assert!(parse_text(&good.replace("tries=1", "tries=one")).is_err()); // bad number
         assert!(parse_text(&good.replace("created=100", "created=")).is_err()); // must have a time
         assert!(parse_text("id 7\n").is_err()); // no '='
+    }
+
+    // ----- writing and moving a job file (D50) -----
+
+    #[test]
+    fn check_write_job_then_read_it_back() {
+        let dir = PathBuf::from(temp_dir("write_read"));
+
+        write_job(&dir, &sample()).unwrap();
+
+        assert_eq!(read_job(&dir.join("7.job")).unwrap(), sample());
+    }
+
+    #[test]
+    fn check_write_job_leaves_no_tmp_file() {
+        let dir = PathBuf::from(temp_dir("no_tmp"));
+
+        write_job(&dir, &sample()).unwrap();
+
+        assert!(!dir.join("7.tmp").exists());
+    }
+
+    #[test]
+    fn check_writing_again_replaces_the_file() {
+        let dir = PathBuf::from(temp_dir("replace"));
+        write_job(&dir, &sample()).unwrap();
+        let mut job = sample();
+        job.tries = 2;
+
+        write_job(&dir, &job).unwrap();
+
+        assert_eq!(read_job(&dir.join("7.job")).unwrap().tries, 2);
+    }
+
+    #[test]
+    fn check_move_job_changes_folder() {
+        let base = PathBuf::from(temp_dir("move"));
+        let from = base.join("waiting");
+        let to = base.join("taken");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        write_job(&from, &sample()).unwrap();
+
+        move_job(&from, &to, 7).unwrap();
+
+        assert!(!from.join("7.job").exists());
+        assert_eq!(read_job(&to.join("7.job")).unwrap(), sample());
+    }
+
+    #[test]
+    fn check_read_job_names_the_broken_file() {
+        let dir = PathBuf::from(temp_dir("broken"));
+        fs::write(dir.join("7.job"), "id=7\n").unwrap();
+
+        let error = read_job(&dir.join("7.job")).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("7.job"), "got: {error}");
     }
 }
