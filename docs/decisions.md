@@ -396,6 +396,14 @@ Replaces the `<id>.job` / `<id>.tmp` names of D47, D50 and D51; nothing else cha
 - **Startup:** only names that start with `job_` and end in `.log` are job files. `job_abc.log` is refused (D51); anything else, like `server.log` or a `README`, is ignored. Only `job_*.tmp` files are deleted; other `.tmp` files aren't ours.
 - **No migration:** files with the old `<id>.job` names are ignored. Part 5 was only just finished, so there was no real data to carry over.
 
+### D54. The server terminal prints one line per saved change, with the counts. (Decided, 2026-12-11)
+Design: `docs/superpowers/specs/2026-12-11-event-log-design.md`.
+- **Why:** for the demo (mentors see jobs move) and for debugging (the history, in order). Chosen over a live redrawn board, which loses the history.
+- A new `monitor.rs` keeps its own counts and tries, updated from each `Change`, so `queue.rs` doesn't change and every line has the exact counts after that change.
+- Printed only **after** the change is saved (like D14): the terminal never shows what the disk doesn't have.
+- Times are UTC `HH:MM:SS`, because std has no time zones. Payloads are cut to 40 characters. Events go to stdout, errors to stderr.
+- Plus: a startup summary line, a `listening on` line, and client connect/disconnect lines.
+
 ## Open questions
 
 None right now.
