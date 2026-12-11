@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 8, step 43: `worker/client.py`, the TCP client that speaks `add`, `take` and `confirm`. Parts 1 to 7 are done. Later: several named queues, threads for several clients.
+**Now:** Part 8, step 44: `worker/worker.py`, the loop (`take` → `run_task` → `confirm`). Parts 1 to 7 are done. Later: several named queues, threads for several clients.
 
 ---
 
@@ -133,9 +133,9 @@ Plan: [worker loop plan](superpowers/plans/2026-12-11-worker-loop.md).
 Design: [worker loop design](superpowers/specs/2026-12-11-worker-loop-design.md).
 Nothing in `src/` changes. A failed task is not confirmed; the server's time limit does the retrying (D67).
 
-- [ ] 43. **The TCP client** (`worker/client.py`, `worker/test_client.py`, D69)
-  - [ ] Tests first, against a fake server in a thread: `add`, `take` (a job, with spaces in the payload, and `empty`), `confirm` (ok and rejected), a closed connection, an unknown reply
-  - [ ] `QueueClient` with `add`, `take`, `confirm`, `close`; `Rejected` and `ProtocolError`
+- [x] 43. **The TCP client** (`worker/client.py`, `worker/test_client.py`, D69)
+  - [x] Tests first, against a fake server in a thread: `add`, `take` (a job, with spaces in the payload, and `empty`), `confirm` (ok and rejected), a closed connection, an unknown reply
+  - [x] `QueueClient` with `add`, `take`, `confirm`, `close`; `Rejected` and `ProtocolError`
 - [ ] 44. **The loop** (`worker/worker.py`, `worker/test_worker.py`, D66 to D68, D70)
   - [ ] Tests first, with a fake client and `netflix_test`: done, unknown task, task raises, late confirm, idle, `--drain` stops, no drain waits 1 s
   - [ ] `work_once`, `run`, `main` (`--host`, `--port`, `--drain`); one line per event
