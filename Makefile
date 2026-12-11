@@ -5,7 +5,7 @@ SERVER  := ./target/debug/job_queue
 QUEUE   := logs/queue
 ADDRESS := 127.0.0.1 4747
 
-.PHONY: help build server fresh client crash status job tmp damage repair clean-logs test try restart check venv db-setup db-load task db-show db-reset test-worker
+.PHONY: help build server fresh client crash status job tmp damage repair clean-logs test try restart check venv db-setup db-load task db-show db-reset test-worker seed worker worker-drain worker-try
 
 help: ## list every shortcut
 	@grep -E '^[a-z-]+:.*## ' Makefile | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -93,3 +93,17 @@ db-reset: ## empty titles and title_genres (raw_titles stays)
 
 test-worker: ## run the Python tests (they use the netflix_test database)
 	.venv/bin/python -m unittest discover -s worker -v
+
+# ----- the worker: takes jobs from the server and runs the cleaning tasks -----
+
+seed: ## add the 7 cleaning tasks as jobs (or choose: make seed PAYLOADS="parse_dates foo")
+	.venv/bin/python worker/enqueue.py $(PAYLOADS)
+
+worker: ## run the worker until you press Ctrl+C (the server must be running)
+	.venv/bin/python worker/worker.py
+
+worker-drain: ## run the worker until the queue is empty, then stop
+	.venv/bin/python worker/worker.py --drain
+
+worker-try: ## end-to-end check: real server, real worker, one bad job (about 25 seconds)
+	./scripts/worker.sh

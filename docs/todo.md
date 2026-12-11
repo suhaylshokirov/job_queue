@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Part 8, step 45: `make seed`, `make worker`, `make worker-drain` and an end-to-end check with the real server. Parts 1 to 7 are done. Later: several named queues, threads for several clients.
+**Now:** Part 8, step 46: the diagrams `07-worker-loop.md` and `08-whole-system.md`, then try the demo yourself in two terminals. Parts 1 to 7 are done. Later: several named queues, threads for several clients.
 
 ---
 
@@ -139,9 +139,9 @@ Nothing in `src/` changes. A failed task is not confirmed; the server's time lim
 - [x] 44. **The loop** (`worker/worker.py`, `worker/test_worker.py`, D66 to D68, D70)
   - [x] Tests first, with a fake client and `netflix_test`: done, unknown task, task raises, late confirm, idle, `--drain` stops, no drain waits 1 s
   - [x] `work_once`, `run`, `main` (`--host`, `--port`, `--drain`); one line per event
-- [ ] 45. **Seeding and shortcuts** (`worker/enqueue.py`, `Makefile`, `scripts/worker.sh`)
-  - [ ] `make seed`, `make worker`, `make worker-drain`, `make worker-try`
-  - [ ] By hand: server in one terminal, `make seed` then `make worker-drain` in another; watch `make status` and `make db-show`
+- [x] 45. **Seeding and shortcuts** (`worker/enqueue.py`, `Makefile`, `scripts/worker.sh`)
+  - [x] `make seed`, `make worker`, `make worker-drain`, `make worker-try` (`scripts/worker.sh`: real server + worker + one bad job, 8 checks, about 25 s)
+  - [x] By hand: server in one terminal, `make seed` then `make worker-drain` in another; watch `make status` and `make db-show`
 - [ ] 46. **Documentation**
   - [ ] Diagrams `07-worker-loop.md` and `08-whole-system.md` (every piece on one page)
 
