@@ -3,7 +3,7 @@
 Where I am and what I write next. Tick a box when it compiles **and** its tests pass.
 Decisions referenced as D1, D2… are in [decisions.md](decisions.md).
 
-**Now:** Parts 1 to 6 are done. Next: brainstorm several named queues (open question: one id counter for the whole server?), then threads for several clients, then the backend + worker demo.
+**Now:** Parts 1 to 6 are done. Next: Part 7, step 39 (the dirty Netflix CSV). Later: several named queues, threads for several clients.
 
 ---
 
@@ -73,6 +73,61 @@ Plan: [event log plan](superpowers/plans/2026-12-11-event-log.md).
 - [x] 36. `Loaded` gains `done`; `Monitor::from_loaded`
 - [x] 37. `main` prints the startup, connect/disconnect and event lines, after the save and before the reply
 - [x] 38. `Makefile` shortcuts for running, crashing and checking by hand; `make` lists them (D55)
+
+## Part 7: The Netflix cleaning demo (`data/`, `sql/`, `worker/`, D56 to D64)
+
+Plan (exact test cases and names): [Netflix cleaning plan](superpowers/plans/2026-12-11-netflix-cleaning.md).
+Design: [Netflix cleaning design](superpowers/specs/2026-12-11-netflix-cleaning-design.md).
+Nothing in `src/` changes. The worker is Python (D59); Claude writes it and explains each step.
+
+Rules for every task:
+- It reads only `raw_titles`, which never changes, and writes only the columns it owns (D61).
+- It runs as one transaction (D62). The connection is opened with `autocommit=True`, so that
+  `conn.transaction()` really commits instead of only making a savepoint.
+- A value that can't be fixed becomes NULL (numbers, dates) or `Unknown` (text) (D64).
+
+Which task owns which columns:
+
+| Task | Owns |
+|---|---|
+| `fill_nulls` | `title`, `director`, `rating` |
+| `normalize_type` | `type` |
+| `normalize_countries` | `country` |
+| `parse_dates` | `date_added` |
+| `fix_release_year` | `release_year` |
+| `parse_duration` | `duration_minutes`, `seasons` |
+| `split_genres` | the `title_genres` table |
+
+- [ ] 39. **The dirty CSV** (`data/netflix_titles.csv`, `worker/test_csv.py`)
+  - [ ] Test first: the 10 columns in order (`show_id,type,title,director,country,date_added,release_year,rating,duration,listed_in`),
+        rows `s1` to `s50`, one country per row, every kind of dirt appears at least once
+  - [ ] Write the 50 rows by hand: real titles, mostly clean, dirty on purpose (`usA`, `'2019`, `90min`, `N/A`…),
+        quotes around values with commas, no newlines inside a value
+  - [ ] `python3 -m unittest discover -s worker -v` → 4 tests OK
+- [ ] 40. **Tables and the one-time loader** (`sql/schema.sql`, `worker/db.py`, `worker/load_raw.py`, `worker/test_load.py`)
+  - [ ] Once, by hand: `sudo -u postgres createuser --createdb vntrxz`
+  - [ ] `.venv` with `psycopg[binary]>=3.1`; `.gitignore` gets `.venv/` and `__pycache__/`
+  - [ ] `make venv`, `make db-setup` (creates `netflix` and `netflix_test`), `make db-load`
+  - [ ] `sql/schema.sql`: `raw_titles` (all TEXT), `titles` (typed, `show_id` primary key), `title_genres` (`show_id`, `genre`)
+  - [ ] `db.py`: `connect(dbname=None)` (`$DATABASE_URL`, else `dbname=netflix`), `create_tables`, `reset_clean`, `CSV_PATH`
+  - [ ] `load_raw(conn) -> int`: in one transaction, empty `raw_titles` and COPY the CSV in (file opened in binary mode)
+  - [ ] Tests (in `netflix_test`): 50 rows; loading twice is still 50; raw values kept as they are; `reset_clean` leaves raw alone
+- [ ] 41. **The cleaning rules as pure functions** (`worker/clean.py`, `worker/test_clean.py`)
+  - [ ] Tests first, exact cases: `is_blank`, `clean_title`, `clean_director`, `clean_rating`, `clean_type`,
+        `clean_country`, `clean_date`, `clean_year`, `clean_duration`, `clean_genres`
+  - [ ] Write them: country lookup (`COUNTRY_ALIASES`, unknown spellings title-cased, so `south korea` → `South Korea`); three date formats;
+        `'2019` / `2019.0` → `2019`; `90min` → (90, None), `3 Seasons` → (None, 3); genres split, trimmed, no repeats or empty pieces
+  - [ ] Run the rules over the real CSV: only the deliberate `unknown` year may come out as None
+- [ ] 42. **The 7 tasks** (`worker/tasks.py`, `worker/run_task.py`, `worker/test_tasks.py`)
+  - [ ] Tests first: each task writes only its columns; countries normalized; `split_genres` works on an empty `titles`;
+        **every task twice, shuffled, gives the same tables as once in order (D58)**; empty raw → 0 rows; unknown task → `ValueError`
+  - [ ] `tasks.py`: the 7 tasks, `TASKS`, `run_task(conn, name)`; insert-or-update on `show_id`
+  - [ ] `run_task.py <name>` prints `<name>: 50 rows` (or says to run `make db-load`)
+  - [ ] `make task NAME=...`, `make db-show`, `make db-reset`, `make test-worker`
+  - [ ] By hand: run the tasks in any order and watch `make db-show` fill up, one column at a time
+  - [ ] Diagram `docs/diagrams/06-cleaning-tasks.md`: CSV → `raw_titles` → 7 arrows into the columns each task owns
+
+Next part: the Python worker loop over TCP (`take` → `run_task` → `confirm`).
 
 ## Optional extras
 
